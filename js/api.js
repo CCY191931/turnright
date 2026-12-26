@@ -15,7 +15,7 @@ async function compressImage(file, maxEdge = 1280, quality = 0.8) {
     bmp = await new Promise((res, rej) => {
       const img = new Image();
       img.onload = () => res(img);
-      img.onerror = rej;
+      img.onerror = () => rej(new Error('這張照片打不開，換一張試試'));
       img.src = URL.createObjectURL(file);
     });
   }
@@ -26,6 +26,8 @@ async function compressImage(file, maxEdge = 1280, quality = 0.8) {
   const cv = document.createElement('canvas');
   cv.width = cw; cv.height = ch;
   cv.getContext('2d').drawImage(bmp, 0, 0, cw, ch);
+  if (bmp.close) bmp.close();                       // 一次選很多張時，手機記憶體才夠
+  else if (bmp.src) URL.revokeObjectURL(bmp.src);
 
   const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', quality));
   const b64 = await new Promise(r => {
@@ -76,11 +78,11 @@ async function ocrAddress(base64) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': st.aiKey },
     body: JSON.stringify(body)
-  });
+  }).catch(e => { throw Object.assign(new Error('連不上網路，請再試一次'), { net: true, detail: e.message }); });
 
   if (!res.ok) {
     const t = await res.text().catch(() => '');
-    throw new Error(geminiErr(res.status, t, model));
+    throw geminiFail_(res.status, t, model);
   }
 
   const j = await res.json();
@@ -115,7 +117,7 @@ async function listModels() {
   );
   if (!res.ok) {
     const t = await res.text().catch(() => '');
-    throw new Error(geminiErr(res.status, t, '(列出模型)'));
+    throw geminiFail_(res.status, t, '(列出模型)');
   }
   const j = await res.json();
   return (j.models || [])
@@ -136,6 +138,14 @@ function pickOcrModel(names) {
   // 同類型時取字串較大的，版本號較新的會排前面
   ok.sort((a, b) => score(a) - score(b) || (a < b ? 1 : a > b ? -1 : 0));
   return ok[0] || null;
+}
+
+/** 畫面上顯示白話，detail 留給錯誤紀錄。只取 Google 的狀態代碼，不留整段回應 */
+function geminiFail_(status, text, model) {
+  const e = new Error(geminiErr(status, text, model));
+  const m = /"status":\s*"([A-Z_]+)"/.exec(text || '');
+  e.detail = 'HTTP ' + status + (m ? ' ' + m[1] : '');
+  return e;
 }
 
 function geminiErr(status, text, model) {
@@ -177,6 +187,8 @@ function loadMaps() {
     document.head.appendChild(s);
     window.gm_authFailure = () => {
       _mapsPromise = null;
+      // 函式庫載入之後才被拒絕的話，下面的 reject 已經沒人在等，要自己記
+      if (_mapsLoaded) ErrLog.add('載入地圖', 'Google Maps 金鑰被拒絕');
       reject(new Error('Google Maps 金鑰被拒絕：檢查金鑰、來源限制與帳單是否啟用'));
     };
   });
@@ -218,7 +230,7 @@ async function geocodeFresh_(address, key) {
     const s = String(err && err.message || err);
     if (/ZERO_RESULTS/i.test(s)) throw new Error('查不到這個地址');
     if (/OVER_QUERY_LIMIT/i.test(s)) throw new Error('超過地址查詢上限，稍後再試');
-    if (/REQUEST_DENIED/i.test(s)) throw new Error('地址查詢被拒絕：確認已啟用 Geocoding API');
+    if (/REQUEST_DENIED/i.test(s)) throw Object.assign(new Error('地址查詢被拒絕：確認已啟用 Geocoding API'), { detail: s });
     throw new Error('地址查詢失敗：' + s);
   });
 

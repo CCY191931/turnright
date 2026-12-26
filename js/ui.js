@@ -20,7 +20,7 @@ document.addEventListener('DOMContentLoaded', () => {
   restorePlan();
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    navigator.serviceWorker.register('sw.js').catch(e => ErrLog.add('離線功能', e));
   }
   const st0 = Store.settings();
   if (!st0.mapKey || !st0.aiKey || !st0.origin) {
@@ -37,10 +37,12 @@ function bind() {
   });
 
   $('shootBtn').onclick = () => $('camInput').click();
-  $('camInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) shoot(f); };
-  $('manualBtn').onclick = () => openConfirm({ address: '', name: '', phone: '', note: '' });
+  $('albumBtn').onclick = () => $('albumInput').click();
+  // 先把檔案抄出來再清空，清空是為了下次選同一張也會觸發
+  $('camInput').onchange = $('albumInput').onchange = e => { const f = [...e.target.files]; e.target.value = ''; shoot(f); };
+  $('manualBtn').onclick = manualAdd;
   $('cSave').onclick = saveConfirm;
-  $('cCancel').onclick = () => { $('confirmCard').hidden = true; setStatus('shootStatus', ''); };
+  $('cCancel').onclick = () => { CONFIRMQ.shift(); setStatus('shootStatus', ''); nextConfirm(); };
 
   $('listSearch').oninput = renderList;
   $('clearDone').onclick = () => {
@@ -57,6 +59,8 @@ function bind() {
 
   $('saveSet').onclick = saveSettingsForm;
   $('testSet').onclick = testConnections;
+  $('errCopy').onclick = copyErrs;
+  $('errClear').onclick = () => { ErrLog.clear(); renderErrs(); setStatus('errStatus', '已清除', 'ok'); };
   $('segHandle').onclick = () => {
     const open = $('segSheet').classList.contains('closed');
     $('segSheet').classList.toggle('closed', !open);
@@ -160,37 +164,96 @@ function toast(text, actionLabel, run) {
 /* ---------------------------------------------------------
  * 拍照 → 辨識
  * ------------------------------------------------------- */
-async function shoot(file) {
+let READING = false;
+const CONFIRMQ = [];          // 等他確認的照片，一次只顯示一張
+
+async function shoot(files) {
+  if (READING || !files.length) return;
+  READING = true;
+  ['shootBtn', 'albumBtn', 'manualBtn'].forEach(id => { $(id).disabled = true; });
+  // 打到一半又跑來拍照：空白的手動卡收掉，但還沒確認的照片要留著
+  for (let i = CONFIRMQ.length - 1; i >= 0; i--) if (CONFIRMQ[i].manual) CONFIRMQ.splice(i, 1);
   $('confirmCard').hidden = true;
-  setStatus('shootStatus', '壓縮照片…');
+
+  const n = files.length, many = n > 1, added = [];
+  const bad = [];
+  let why = '', done = 0, from = 0;
   try {
-    const img = await compressImage(file);
-    setStatus('shootStatus', '辨識中…（' + Math.round(img.bytes / 1024) + ' KB）');
-    const r = await ocrAddress(img.base64);
-    if (!r.address) {
-      setStatus('shootStatus', '照片裡找不到地址，再拍一次或改用打字', 'err');
-      openConfirm({ address: '', name: r.name, phone: r.phone, note: r.note || '沒讀到地址' });
-      return;
+    for (const f of files) {
+      const pre = many ? '第 ' + (done + 1) + '／' + n + ' 張　' : '';
+      try {
+        const r = await readPhoto(f, t => setStatus('shootStatus', pre + t));
+        if (r.rec) added.push(r.rec); else CONFIRMQ.push(r.ask);
+      } catch (err) {
+        why = err.message || '辨識失敗';
+        // 金鑰、用量或網路的問題，後面每一張都會一樣，不要再浪費時間
+        if (many && (err.net || /金鑰|權限|找不到模型|用量/.test(why))) { from = done + 1; break; }
+        bad.push(done + 1);
+      }
+      done++;
     }
-
-    // 讀得清楚（解析得出門牌、Gemini 沒標註疑慮）就直接收進清單，讓他一張接一張連拍。
-    const parsed = parseAddr(r.address);
-    if (parsed.ok && !r.note) {
-      setStatus('shootStatus', '定位中…');
-      const rec = await addGeocoded(r.address, r.name, r.phone, parsed);
-      setStatus('shootStatus', '');
-      toast(rec.geoError ? ('已加入，但定位失敗：' + rec.geoError)
-            : rec.outOfBounds ? ('已加入，但超出責任範圍　' + (parsed.groupLabel || r.address))
-            : ('已加入　' + (parsed.groupLabel || r.address)),
-            '改這筆', () => editStop(rec));
-      return;
-    }
-
-    setStatus('shootStatus', '');
-    openConfirm(r);
-  } catch (err) {
-    setStatus('shootStatus', err.message || '辨識失敗', 'err');
+  } finally {
+    READING = false;
+    ['shootBtn', 'albumBtn', 'manualBtn'].forEach(id => { $(id).disabled = false; });
   }
+
+  // 講清楚是第幾張，他才不會把讀好的又選一次
+  if (from || bad.length) setStatus('shootStatus', (!many ? ''
+    : (bad.length ? '第 ' + bad.join('、') + ' 張沒讀成功。' : '') + (from ? '第 ' + from + ' 張起還沒讀。' : '')) + why, 'err');
+  else if (!many && CONFIRMQ.length && !added.length && !CONFIRMQ[CONFIRMQ.length - 1].address)
+    setStatus('shootStatus', '照片裡找不到地址，再拍一次或改用打字', 'err');
+  else setStatus('shootStatus', '');
+
+  if (added.length === 1) {
+    const rec = added[0], label = (rec.parsed && rec.parsed.groupLabel) || rec.address;
+    toast(rec.geoError ? ('已加入，但定位失敗：' + rec.geoError)
+          : rec.outOfBounds ? ('已加入，但超出責任範圍　' + label)
+          : ('已加入　' + label),
+          '改這筆', () => editStop(rec));
+  } else if (added.length) {
+    const ng = added.filter(r => r.geoError).length, ob = added.filter(r => r.outOfBounds).length;
+    toast('已加入 ' + added.length + ' 件' + (ng ? '，' + ng + ' 件定位失敗' : '') + (ob ? '，' + ob + ' 件超出責任範圍' : ''),
+          ng || ob ? '看清單' : '', () => switchView('list'));
+  }
+  nextConfirm();
+}
+
+/** 讀一張照片。讀得清楚就直接加入清單，不確定的交給他確認。 */
+async function readPhoto(file, say) {
+  let step = '讀照片';
+  try {
+    say('壓縮照片…');
+    const img = await compressImage(file);
+    say('辨識中…（' + Math.round(img.bytes / 1024) + ' KB）');
+    step = '辨識地址';
+    const r = await ocrAddress(img.base64);
+    // 解析得出門牌、Gemini 沒標註疑慮，才算讀得清楚
+    const parsed = r.address ? parseAddr(r.address) : null;
+    if (parsed && parsed.ok && !r.note) {
+      say('定位中…');
+      step = '加入清單';
+      return { rec: await addGeocoded(r.address, r.name, r.phone, parsed) };
+    }
+    if (!r.address && !r.note) r.note = '沒讀到地址';
+    r.pic = 'data:image/jpeg;base64,' + img.base64;     // 只放在畫面上對照，不存進手機
+    return { ask: r };
+  } catch (err) {
+    ErrLog.add(step, err);
+    throw err;
+  }
+}
+
+function manualAdd() {
+  if (READING) return;
+  if (!(CONFIRMQ[0] && CONFIRMQ[0].manual)) CONFIRMQ.unshift({ address: '', name: '', phone: '', note: '', manual: true });
+  nextConfirm();
+}
+
+/** 顯示下一張要確認的；沒有了就收起來 */
+function nextConfirm() {
+  if (READING) return;            // 讀完會再叫一次
+  if (CONFIRMQ.length) openConfirm(CONFIRMQ[0]);
+  else { $('confirmCard').hidden = true; $('cPic').removeAttribute('src'); }
 }
 
 function openConfirm(r) {
@@ -200,9 +263,14 @@ function openConfirm(r) {
   const w = $('cWarn');
   if (r.note) { w.textContent = '辨識提醒：' + r.note; w.hidden = false; }
   else w.hidden = true;
+  const left = CONFIRMQ.length - 1;
+  $('cHead').textContent = '確認地址' + (left > 0 ? '（後面還有 ' + left + ' 張）' : '');
+  if (r.pic) { $('cPic').src = r.pic; $('cPic').hidden = false; }
+  else { $('cPic').hidden = true; $('cPic').removeAttribute('src'); }
   $('confirmCard').hidden = false;
   $('cSave').disabled = false;
-  if (!r.address) setTimeout(() => $('cAddr').focus(), 100);
+  if (r.pic) $('confirmCard').scrollIntoView && $('confirmCard').scrollIntoView({ block: 'start' });
+  else if (!r.address) setTimeout(() => $('cAddr').focus(), 100);
 }
 
 /** 地址 → 定位 → 加入清單。連拍與確認卡共用。 */
@@ -214,6 +282,7 @@ async function addGeocoded(address, name, phone, parsed) {
     rec.outOfBounds = !inBounds(pt, Store.settings().bounds);
   } catch (err) {
     rec.geoError = err.message || '定位失敗';
+    ErrLog.add('查地址', err);
   }
   const saved = Store.addStop(rec);
   insertIntoPlan(saved);
@@ -225,6 +294,7 @@ async function saveConfirm() {
   const addr = $('cAddr').value.trim();
   if (!addr) { setStatus('shootStatus', '地址不可空白', 'err'); return; }
 
+  const cur = CONFIRMQ[0];
   $('cSave').disabled = true;
   setStatus('shootStatus', '定位中…');
 
@@ -243,10 +313,13 @@ async function saveConfirm() {
     rec.outOfBounds = !inBounds(pt, Store.settings().bounds);
   } catch (err) {
     rec.geoError = err.message || '定位失敗';
+    ErrLog.add('查地址', err);
   }
 
   insertIntoPlan(Store.addStop(rec));
-  $('confirmCard').hidden = true;
+  const at = CONFIRMQ.indexOf(cur);      // 定位的時候他可能又開了別張
+  if (at >= 0) CONFIRMQ.splice(at, 1);
+  nextConfirm();
   refreshAll();
 
   if (rec.geoError) setStatus('shootStatus', '已加入，但定位失敗：' + rec.geoError, 'err');
@@ -356,6 +429,7 @@ async function editStop(s) {
     s.outOfBounds = !inBounds(pt, Store.settings().bounds);
   } catch (e) {
     s.geoError = e.message;
+    ErrLog.add('查地址', e);
   }
   Store.saveStops();
   insertIntoPlan(s);
@@ -395,7 +469,7 @@ async function doPlan() {
         switchView('set');
         setStatus('setStatus', '先填出發地址才能排路線', 'err');
         $('sOrigin').focus();
-      } else planMsg('起點定位失敗：' + e.message, 'err');
+      } else { ErrLog.add('查出發地址', e); planMsg('起點定位失敗：' + e.message, 'err'); }
       return;
     }
 
@@ -409,6 +483,7 @@ async function doPlan() {
       } catch (e) {
         r = planStraight(origin, todo, st.side);
         why = whyNoDriving(e);
+        ErrLog.add('查行車距離', e);
         console.warn('行車距離沒查成，改用直線距離', e);
       }
     }
@@ -463,7 +538,7 @@ function refreshRoads() {
     if (!p) return;
     let roads = null, err = null;
     try { roads = await fetchRoads(p.origin, p.ordered.slice()); }
-    catch (e) { err = e.message || '取得路線失敗'; }
+    catch (e) { err = e.message || '取得路線失敗'; ErrLog.add('取得道路', e); }
     if (run !== ROADS_RUN || p !== PLAN) return;             // 等的時候順序又變了，這份作廢
     p.roads = roads; p.roadError = err;
     renderSegments(); planNotes(); drawMap();
@@ -479,7 +554,7 @@ async function restorePlan() {
   if (!ordered.length) return;
   let origin;
   try { origin = await originPoint(); }
-  catch (e) { planMsg('起點定位失敗，連上網路後重開一次，排好的順序還在', 'err'); return; }
+  catch (e) { ErrLog.add('查出發地址', e); planMsg('起點定位失敗，連上網路後重開一次，排好的順序還在', 'err'); return; }
   if (PLAN || PLANNING) return;
   PLAN = {
     origin: { lat: origin.lat, lng: origin.lng }, ordered: ordered, ways: {},
@@ -919,6 +994,7 @@ async function drawMap() {
     map = await ensureMap();
   } catch (e) {
     // 沒網路或金鑰有問題時地圖不顯示，但下一站、清單、已送達都照常能用
+    ErrLog.add('載入地圖', e);
     mapOffline('地圖載入不了，投遞功能不受影響');
     return;
   }
@@ -1002,6 +1078,39 @@ function loadSettingsForm() {
   }
   $('originStatus').textContent = !s.origin ? '' : Store.geoCache()[normalizeAddr(s.origin)] ? '已定位' : '尚未定位';
   renderUsage();
+  renderErrs();
+}
+
+/* 錯誤紀錄：畫面上只列最近五筆，複製時全部帶走 */
+function renderErrs() {
+  const el = $('errList');
+  if (!el) return;
+  const a = ErrLog.list().slice().reverse();
+  $('errClear').hidden = !a.length;
+  if (!a.length) { el.innerHTML = '<div class="hintline">目前沒有錯誤</div>'; return; }
+  const p = n => String(n).padStart(2, '0');
+  el.innerHTML = a.slice(0, 5).map(x => {
+    const d = new Date(x.t);
+    return '<div class="errrow"><span class="et">' + p(d.getMonth() + 1) + '/' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes())
+      + '</span><span class="em"><b>' + esc(x.step) + '</b>　' + esc(x.msg) + (x.n > 1 ? '（' + x.n + ' 次）' : '') + '</span></div>';
+  }).join('') + (a.length > 5 ? '<div class="hintline">還有 ' + (a.length - 5) + ' 筆，複製時會一起帶走</div>' : '');
+}
+
+async function copyErrs() {
+  const txt = ErrLog.text();
+  let done = false;
+  try { await navigator.clipboard.writeText(txt); done = true; } catch (e) {}
+  if (!done) {
+    // 舊一點的瀏覽器：選起來再用舊方法複製
+    const ta = document.createElement('textarea');
+    ta.value = txt; ta.readOnly = true;
+    ta.style.cssText = 'position:fixed;left:0;top:0;opacity:0;font-size:16px';
+    document.body.appendChild(ta);
+    ta.select(); ta.setSelectionRange(0, txt.length);
+    try { done = document.execCommand('copy'); } catch (e) {}
+    ta.remove();
+  }
+  setStatus('errStatus', done ? '已複製，貼到訊息裡傳出去就好' : '複製不了，請改用截圖', done ? 'ok' : 'err');
 }
 
 function renderUsage() {
@@ -1058,7 +1167,7 @@ async function testConnections() {
     const pt = await originPoint();
     msgs.push('✓ Google 地圖：起點定位成功');
     $('originStatus').textContent = '已定位' + (pt.formatted ? '：' + pt.formatted : '');
-  } catch (e) { msgs.push('✗ ' + (e.message === NO_ORIGIN ? NO_ORIGIN : 'Google 地圖：' + e.message)); }
+  } catch (e) { if (e.message !== NO_ORIGIN) ErrLog.add('測試連線・地圖', e); msgs.push('✗ ' + (e.message === NO_ORIGIN ? NO_ORIGIN : 'Google 地圖：' + e.message)); }
 
   // 1x1 白點：只是要讓 Google 回一次話，確認金鑰與模型名稱可用。
   // 空白圖片本來就辨識不出地址，所以只有金鑰／權限／模型／用量的錯誤才算失敗。
@@ -1085,7 +1194,7 @@ async function testConnections() {
       msgs.push('✓ Gemini：原本的模型已停用，已自動改用「' + alt + '」');
     } catch (e2) { gerr = e2.message || gerr; }
   }
-  if (gerr) msgs.push('✗ Gemini：' + gerr);
+  if (gerr) { ErrLog.add('測試連線・Gemini', gerr); msgs.push('✗ Gemini：' + gerr); }
   else if (!msgs.some(m => /Gemini/.test(m))) msgs.push('✓ Gemini：金鑰與模型可用');
 
   const bad = msgs.some(m => m[0] === '✗');
@@ -1102,5 +1211,5 @@ function boundsFromHere() {
     $('sE').value = (p.coords.longitude + d).toFixed(4);
     $('sW').value = (p.coords.longitude - d).toFixed(4);
     setStatus('setStatus', '已帶入目前位置 ±2 公里，請自行調整後儲存', 'ok');
-  }, err => setStatus('setStatus', '取得位置失敗：' + err.message, 'err'), { timeout: 8000 });
+  }, err => { ErrLog.add('取得位置', '代碼 ' + err.code + ' ' + err.message); setStatus('setStatus', '取得位置失敗：' + err.message, 'err'); }, { timeout: 8000 });
 }

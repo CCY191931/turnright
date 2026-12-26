@@ -34,12 +34,17 @@
     <button class="shootbtn" id="shootBtn" aria-label="拍照新增包裹"><i></i></button>
     <div class="shootlabel">拍照新增包裹</div>
     <div class="shootsub">對準包裹上的收件地址</div>
-    <button class="ghost wide2" id="manualBtn">改用手動輸入</button>
+    <input type="file" accept="image/*" multiple id="albumInput" hidden>
+    <div class="shootalt">
+      <button class="ghost" id="albumBtn">從相簿選照片</button>
+      <button class="ghost" id="manualBtn">手動輸入</button>
+    </div>
 
     <div id="shootStatus" class="status"></div>
 
     <div id="confirmCard" class="card" hidden>
-      <div class="cardhd">確認地址</div>
+      <div class="cardhd" id="cHead">確認地址</div>
+      <img id="cPic" class="cpic" alt="剛才選的照片" hidden>
       <label class="fl">地址</label>
       <textarea id="cAddr" rows="2"></textarea>
       <div class="two">
@@ -146,6 +151,15 @@
       <option value="loop">單號遞增、雙號遞減（繞一圈回原點）</option>
     </select>
     <p class="hint">路尾比較近時會從大號走回來。疑似單行道一律順著車流方向，不套用單雙號分開走。</p>
+
+    <div class="sechd mt">錯誤紀錄</div>
+    <p class="hint">按了沒反應或跳出錯誤時，按「複製」傳給幫你維護的人。只記時間、哪一步和原因，不記地址、收件人和金鑰，也不會自動傳出去。</p>
+    <div id="errList"></div>
+    <div class="btnrow">
+      <button class="ghost small" id="errCopy">複製</button>
+      <button class="ghost small" id="errClear" hidden>清除</button>
+    </div>
+    <div id="errStatus" class="status"></div>
 
     <div class="ver" id="verLine"></div>
   </div>

@@ -238,6 +238,9 @@ button.danger.ghost{border-color:var(--rule-strong);color:var(--blue-ink);}
 #tabbar button.on{color:var(--blue);}
 #tabbar button.on svg{stroke-width:2;}
 
+.errrow{display:flex;gap:12px;padding:9px 0;border-bottom:1px solid var(--rule);font-size:13px;line-height:1.5;}
+.errrow .et{flex:none;color:var(--mute);font-variant-numeric:tabular-nums;}
+.errrow .em{min-width:0;overflow-wrap:anywhere;}
 .ver{margin-top:40px;font-size:12px;color:var(--mute);}
 
 @media (prefers-reduced-motion:reduce){
@@ -266,7 +269,10 @@ button.danger.ghost{border-color:var(--rule-strong);color:var(--blue-ink);}
 /* ===== 從原型搬過來的互動元件 ===== */
 .shootsub{margin-top:4px;font-size:14px;color:var(--mute);}
 .shootlabel{margin-top:17px;font-size:17px;font-weight:600;color:var(--ink);}
-.wide2{display:block;width:100%;margin-top:26px;padding:14px 20px;}
+.shootalt{display:flex;gap:10px;margin-top:26px;}
+.shootalt button{flex:1;min-width:0;padding:14px 8px;}
+.cpic{display:block;width:100%;max-height:240px;object-fit:contain;background:var(--rule);margin-bottom:12px;}
+.cpic[hidden]{display:none;}
 
 /* 連拍時的浮動提示 */
 .toast{

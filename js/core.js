@@ -2,7 +2,7 @@
  * core.js — 設定儲存、台灣地址解析、排序演算法
  * ======================================================= */
 
-const APP_VERSION = '1.6.4';
+const APP_VERSION = '1.7.0';
 
 /* 條款上限：lat/lng 暫存不得超過 30 個連續日曆天 */
 const GEO_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -135,6 +135,115 @@ const Store = {
     localStorage.setItem('pr_geo', JSON.stringify(c));
   }
 };
+
+/* ---------------------------------------------------------
+ * 錯誤紀錄：只存在這支手機，不會自動傳出去，由他按「複製」帶走
+ *
+ * 只記時間、哪一步、原因。地址、收件人、電話、座標、金鑰在寫入前就先遮掉，
+ * 所以複製出來的內容可以直接傳給別人看。
+ * ------------------------------------------------------- */
+const ERR_MAX = 50;
+const ERR_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+
+const ErrLog = {
+  _mem: null,          // 手機空間滿了存不進去時，至少這次開著還看得到
+
+  list() {
+    if (this._mem) return this._mem;
+    let a = null;
+    try { a = JSON.parse(localStorage.getItem('pr_err') || '[]'); } catch (e) {}
+    const cutoff = Date.now() - ERR_TTL_MS;
+    return Array.isArray(a) ? a.filter(x => x && x.t > cutoff) : [];
+  },
+
+  /** 記錄本身絕對不能再丟錯誤，否則會蓋掉原本的問題 */
+  add(step, err) {
+    try {
+      const msg = maskPrivate(errText_(err));
+      const a = this.list();
+      const last = a[a.length - 1];
+      // 同一個錯誤連續發生只留一筆、記次數，免得把其他的擠掉
+      if (last && last.step === step && last.msg === msg && last.v === APP_VERSION) { last.n = (last.n || 1) + 1; last.t = Date.now(); }
+      else a.push({ t: Date.now(), v: APP_VERSION, step: step, msg: msg, n: 1,
+                    off: typeof navigator !== 'undefined' && navigator.onLine === false });
+      this._save(a.slice(-ERR_MAX));
+    } catch (e) {}
+    try { if (typeof renderErrs === 'function') renderErrs(); } catch (e) {}
+  },
+
+  clear() { this._save([]); },
+
+  _save(a) {
+    try { localStorage.setItem('pr_err', JSON.stringify(a)); this._mem = null; }
+    catch (e) { this._mem = a; }
+  },
+
+  /** 複製用的純文字，新的在上面 */
+  text() {
+    const p = n => String(n).padStart(2, '0');
+    const when = t => { const d = new Date(t); return p(d.getMonth() + 1) + '/' + p(d.getDate()) + ' '
+      + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()); };
+    const st = Store.settings(), a = this.list().slice().reverse(), s = Store.stops();
+    const ios = /OS (\d+)[_.](\d+)/.exec(navigator.userAgent);
+    return [
+      'turnRight v' + APP_VERSION + ' 錯誤紀錄（' + when(Date.now()) + '）',
+      '手機：' + (ios ? 'iOS ' + ios[1] + '.' + ios[2] : navigator.platform || '不明')
+        + '，' + (navigator.standalone ? '主畫面圖示' : '瀏覽器') + '，' + (navigator.onLine === false ? '沒有網路' : '有網路'),
+      '設定：' + st.mode + '／' + st.strategy + '／' + st.side + '／' + maskPrivate(st.model || '')
+        + '，地圖金鑰' + (st.mapKey ? '有' : '沒有') + '，Gemini 金鑰' + (st.aiKey ? '有' : '沒有')
+        + '，出發地址' + (st.origin ? '有' : '沒有'),
+      '今天：' + s.length + ' 件，已送 ' + s.filter(x => x.done).length + '，定位失敗 ' + s.filter(x => x.geoError).length
+        + '，行車距離查了 ' + Store.usage().dayN + ' 筆',
+      ''
+    ].concat(a.length ? a.map(x => when(x.t) + '　' + x.step + '：' + x.msg
+      + (x.n > 1 ? '（連續 ' + x.n + ' 次）' : '') + (x.off ? '（當時沒有網路）' : '')
+      + (x.v !== APP_VERSION ? '（v' + x.v + '）' : '')) : ['沒有錯誤']).join('\n');
+  }
+};
+
+function errText_(err) {
+  if (!err) return '不明原因';
+  // 解析失敗的訊息會夾帶原文片段，裡面可能就是收件人資料，所以整句不要
+  if (err.name === 'SyntaxError') return '回傳的格式看不懂（SyntaxError）' + errAt_(err);
+  const m = typeof err === 'string' ? err : (err.message || (err.type ? '事件 ' + err.type : String(err)));
+  const known = /[\u4e00-\u9fff]/.test(m);   // 自己寫的中文訊息就不用附程式位置
+  return (err.name && err.name !== 'Error' && !known ? err.name + ' ' : '') + m
+    + (err.detail ? '〔' + err.detail + '〕' : '') + (known ? '' : errAt_(err));
+}
+
+/** 程式出錯的位置，只取檔名和行號 */
+function errAt_(err) {
+  const a = String(err && err.stack || '').match(/[\w-]+\.js(?:\?[^:\s)]*)?:\d+(?::\d+)?/g);
+  return a ? '〔' + a.slice(0, 3).map(x => x.replace(/\?[^:]*/, '')).join(' < ') + '〕' : '';
+}
+
+/** 把個資和金鑰遮掉 */
+function maskPrivate(txt) {
+  let s = String(txt);
+  const st = Store.settings();
+  const hide = (v, tag) => { v = String(v || '').trim(); if (v.length >= 2) s = s.split(v).join(tag); };
+  hide(st.mapKey, '[金鑰]'); hide(st.aiKey, '[金鑰]'); hide(st.origin, '[地址]');
+  Store.stops().forEach(x => {
+    hide(x.formatted, '[地址]'); hide(x.address, '[地址]'); hide(x.phone, '[電話]'); hide(x.name, '[姓名]');
+  });
+  return s
+    .replace(/(https?:\/\/[^\s?#]+)[?#]\S*/g, '$1')
+    .replace(/AIza[\w-]{10,}|AQ\.[\w-]{10,}/g, '[金鑰]')
+    .replace(/([?&]key=)[^&\s]+/gi, '$1[金鑰]')
+    .replace(/[\u4e00-\u9fff\d０-９-]*[路街道巷弄][\u4e00-\u9fff\d０-９-]*[號号](?:[\d０-９一二三四五六七八九十]+樓)?(?:之\d+)?/g, '[地址]')
+    .replace(/-?\d{1,3}\.\d{4,}/g, '[座標]')
+    .replace(/(?:\+886[-\s]?|0)\d(?:[-\s]?\d){7,9}/g, '[電話]')
+    .slice(0, 400);
+}
+
+// 沒有被接住的錯誤：畫面上通常只是「按了沒反應」，這裡補記一筆
+if (typeof window !== 'undefined' && window.addEventListener) {
+  window.addEventListener('error', e => {
+    if (!e.message || /ResizeObserver loop/.test(e.message)) return;    // 圖檔載入失敗、瀏覽器的無害提醒
+    ErrLog.add('程式錯誤', e.error || (e.message + (e.filename ? '〔' + e.filename.split(/[?#]/)[0].split('/').pop() + ':' + e.lineno + '〕' : '')));
+  });
+  window.addEventListener('unhandledrejection', e => ErrLog.add('程式錯誤', e.reason));
+}
 
 function today() {
   const d = new Date();
