@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>turnRight 投遞路線</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#123E9C">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="turnRight">
+<link rel="icon" href="icons/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+
+<header id="topbar">
+  <div id="topTitle">今日投遞</div>
+  <div id="topSub"></div>
+</header>
+
+<main>
+
+<!-- ========== 拍照 ========== -->
+<section id="v-shoot" class="view active">
+  <div class="shootwrap">
+    <div class="counter">
+      <span class="big" id="cntTotal">0</span>
+      <span class="cap" id="cntCap">今天還沒登錄包裹</span>
+    </div>
+
+    <input type="file" accept="image/*" capture="environment" id="camInput" hidden>
+    <button class="shootbtn" id="shootBtn" aria-label="拍照新增包裹"><i></i></button>
+    <div class="shootlabel">拍照新增包裹</div>
+    <div class="shootsub">對準包裹上的收件地址</div>
+    <button class="ghost wide2" id="manualBtn">改用手動輸入</button>
+
+    <div id="shootStatus" class="status"></div>
+
+    <div id="confirmCard" class="card" hidden>
+      <div class="cardhd">確認地址</div>
+      <label class="fl">地址</label>
+      <textarea id="cAddr" rows="2"></textarea>
+      <div class="two">
+        <div><label class="fl">收件人</label><input type="text" id="cName"></div>
+        <div><label class="fl">電話</label><input type="text" id="cPhone" inputmode="tel"></div>
+      </div>
+      <div id="cWarn" class="warn" hidden></div>
+      <div class="btnrow">
+        <button class="primary" id="cSave">加入清單</button>
+        <button class="ghost" id="cCancel">取消</button>
+      </div>
+    </div>
+
+    <div id="recent" class="recent"></div>
+  </div>
+</section>
+
+<!-- ========== 清單 ========== -->
+<section id="v-list" class="view">
+  <div class="listtools">
+    <input type="search" id="listSearch" placeholder="搜尋地址或收件人">
+    <button class="ghost small" id="clearDone">清掉已送達</button>
+  </div>
+  <div class="sheethd"><div class="t">今日投遞單</div><div class="d" id="listCount"></div></div>
+  <div id="listBody"></div>
+  <div class="pad">
+    <button class="danger ghost" id="clearAll">清空今日全部</button>
+  </div>
+</section>
+
+<!-- ========== 路線 ========== -->
+<section id="v-route" class="view">
+  <div class="pad" id="planPad">
+    <button class="primary wide" id="planBtn">規劃今日路線</button>
+    <div id="planStatus" class="status"></div>
+  </div>
+  <div id="planNote" class="plannote" role="status"></div>
+  <div id="stage"><div id="map"></div></div>
+  <div id="segSheet" class="closed">
+    <button type="button" id="segHandle"><span id="segHandleTx">路段</span><span class="chev"></span></button>
+    <div id="segments"></div>
+  </div>
+  <div id="nextCard"></div>
+</section>
+
+<!-- ========== 設定 ========== -->
+<section id="v-set" class="view">
+  <div class="pad">
+    <div class="sechd">起點</div>
+    <label class="fl">出發地址（每天從這裡出發，最後回到這裡）</label>
+    <input type="text" id="sOrigin" placeholder="縣市、區、路名、門牌都要寫">
+    <div class="hintline" id="originStatus"></div>
+
+    <div class="sechd mt">責任範圍（選填）</div>
+    <p class="hint">超出範圍的地址會標示提醒，不會被自動刪掉。留空＝不檢查。</p>
+    <div class="two">
+      <div><label class="fl">北邊界 緯度</label><input type="text" id="sN" inputmode="decimal"></div>
+      <div><label class="fl">南邊界 緯度</label><input type="text" id="sS" inputmode="decimal"></div>
+    </div>
+    <div class="two">
+      <div><label class="fl">東邊界 經度</label><input type="text" id="sE" inputmode="decimal"></div>
+      <div><label class="fl">西邊界 經度</label><input type="text" id="sW" inputmode="decimal"></div>
+    </div>
+    <div class="btnrow">
+      <button class="ghost small" id="boundHere">用現在位置當中心推算</button>
+      <button class="ghost small" id="boundClear">清空</button>
+    </div>
+
+    <div class="sechd mt">API 金鑰</div>
+    <p class="hint">只存在這支手機的瀏覽器裡，不會送到任何其他地方。</p>
+    <label class="fl">Google Maps API 金鑰</label>
+    <input type="text" id="sMapKey" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <label class="fl">Gemini API 金鑰</label>
+    <input type="text" id="sAiKey" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <label class="fl">Gemini 模型</label>
+    <input type="text" id="sModel" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <div class="btnrow">
+      <button class="primary" id="saveSet">儲存設定</button>
+      <button class="ghost" id="testSet">測試連線</button>
+    </div>
+    <div id="setStatus" class="status"></div>
+
+    <div class="sechd mt">交通方式</div>
+    <select id="sMode">
+      <option value="TWO_WHEELER">機車</option>
+      <option value="DRIVING">汽車</option>
+      <option value="WALKING">步行</option>
+      <option value="BICYCLING">自行車</option>
+    </select>
+    <label class="chk"><input type="checkbox" id="sAvoidHw"> 避開高速公路與快速道路</label>
+
+    <div class="sechd mt">排序方式</div>
+    <select id="sStrategy">
+      <option value="hybrid">混合（路段分組＋門牌號）— 建議</option>
+      <option value="geo">純地理最短路徑（用直線距離）</option>
+    </select>
+    <p class="hint">混合會用實際行車距離排路的先後，並避開單行道逆向。純地理不分路段，只看直線距離。</p>
+    <div class="hintline" id="useLine"></div>
+
+    <label class="fl">同一條路的門牌走法</label>
+    <select id="sSide">
+      <option value="asc">依號碼遞增，不分單雙（邊走邊投兩側）</option>
+      <option value="oddfirst">單號走完再走雙號（一邊走完換邊）</option>
+      <option value="loop">單號遞增、雙號遞減（繞一圈回原點）</option>
+    </select>
+    <p class="hint">路尾比較近時會從大號走回來。疑似單行道一律順著車流方向，不套用單雙號分開走。</p>
+
+    <div class="ver" id="verLine"></div>
+  </div>
+</section>
+
+</main>
+
+<nav id="tabbar">
+  <button data-v="shoot" class="on">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.8 8.6a1.6 1.6 0 0 1 1.6-1.6h1.9l1.1-1.7a1 1 0 0 1 .9-.5h5.4a1 1 0 0 1 .9.5L16.7 7h1.9a1.6 1.6 0 0 1 1.6 1.6v8.8a1.6 1.6 0 0 1-1.6 1.6H5.4a1.6 1.6 0 0 1-1.6-1.6z"/><circle cx="12" cy="12.8" r="3.3"/></svg>
+    拍照</button>
+  <button data-v="list">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6.5h10M9.5 12h10M9.5 17.5h10M4.6 6.5h.01M4.6 12h.01M4.6 17.5h.01"/></svg>
+    清單</button>
+  <button data-v="route">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18.5v-5h6v-5h6"/><circle cx="6" cy="18.5" r="2"/><circle cx="18" cy="8.5" r="2"/></svg>
+    送件</button>
+  <button data-v="set">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5h8M16.5 8.5h3.5M4 15.5h3.5M12 15.5h8"/><circle cx="14.2" cy="8.5" r="2.2"/><circle cx="9.7" cy="15.5" r="2.2"/></svg>
+    設定</button>
+</nav>
+
+<script src="js/core.js"></script>
+<script src="js/api.js"></script>
+<script src="js/ui.js"></script>
+</body>
+</html>

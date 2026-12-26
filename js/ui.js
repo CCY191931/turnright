@@ -1,0 +1,1105 @@
+/* =========================================================
+ * ui.js — 畫面與互動
+ * ======================================================= */
+
+const $ = id => document.getElementById(id);
+let MAP = null, PLAN = null;
+
+/* ---------------------------------------------------------
+ * 啟動
+ * ------------------------------------------------------- */
+document.addEventListener('DOMContentLoaded', () => {
+  loadSettingsForm();
+  bind();
+  renderCounters();
+  renderRecent();
+  renderList();
+  $('verLine').textContent = 'turnRight v' + APP_VERSION;
+  updateTopSub();
+  renderSegments();
+  restorePlan();
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+  const st0 = Store.settings();
+  if (!st0.mapKey || !st0.aiKey || !st0.origin) {
+    switchView('set');
+    setStatus('setStatus', !st0.mapKey || !st0.aiKey
+      ? '先填出發地址、貼上兩組 API 金鑰才能開始，做法見 README'
+      : '先填出發地址才能排路線', 'err');
+  }
+});
+
+function bind() {
+  document.querySelectorAll('#tabbar button').forEach(b => {
+    b.onclick = () => switchView(b.dataset.v);
+  });
+
+  $('shootBtn').onclick = () => $('camInput').click();
+  $('camInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) shoot(f); };
+  $('manualBtn').onclick = () => openConfirm({ address: '', name: '', phone: '', note: '' });
+  $('cSave').onclick = saveConfirm;
+  $('cCancel').onclick = () => { $('confirmCard').hidden = true; setStatus('shootStatus', ''); };
+
+  $('listSearch').oninput = renderList;
+  $('clearDone').onclick = () => {
+    if (!confirm('把已送達的項目從清單移除？')) return;
+    Store.stops().filter(s => s.done).forEach(s => removeFromPlan(s.id));
+    Store.clearDone(); refreshAll(); planChanged();
+  };
+  $('clearAll').onclick = () => {
+    if (!confirm('清空今天全部清單？這個動作無法復原。')) return;
+    Store.clearAll(); PLAN = null; refreshAll(); renderSegments(); planMsg(''); drawMap();
+  };
+
+  $('planBtn').onclick = () => doPlan();
+
+  $('saveSet').onclick = saveSettingsForm;
+  $('testSet').onclick = testConnections;
+  $('segHandle').onclick = () => {
+    const open = $('segSheet').classList.contains('closed');
+    $('segSheet').classList.toggle('closed', !open);
+    fitMap();
+    if (!open) refitPlate();
+  };
+  $('boundHere').onclick = boundsFromHere;
+  $('boundClear').onclick = () => { $('sN').value = $('sS').value = $('sE').value = $('sW').value = ''; };
+}
+
+function switchView(v) {
+  document.querySelectorAll('.view').forEach(s => s.classList.remove('active'));
+  $('v-' + v).classList.add('active');
+  document.querySelectorAll('#tabbar button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
+  $('topTitle').textContent = { shoot: '今日投遞', list: '投遞清單', route: '送件', set: '設定' }[v];
+  $('v-' + v).scrollTop = 0;
+  if (v === 'set') renderUsage();
+  if (v === 'route') {
+    refitPlate();
+    if (MAPDIRTY) drawMap();       // 不在這一頁時先不畫，回來才補
+    if (PLAN && !PLAN.roads && !PLAN.roadError) refreshRoads();
+  }
+}
+
+/** 排序相關的訊息：還沒排時在按鈕下方，排好後在地圖上方 */
+function planMsg(txt, cls) {
+  setStatus('planStatus', txt, cls);
+  const n = $('planNote');
+  n.textContent = PLAN ? (txt || '') : '';
+  n.className = 'plannote ' + (cls || '');
+}
+
+/** 排好之後固定顯示的提醒；沒有要提醒的就清空 */
+function planNotes() {
+  if (!PLAN) { planMsg(''); return; }
+  const a = [];
+  if (PLAN.basis === 'line') a.push('這次用直線距離排' + (PLAN.why ? '：' + PLAN.why : ''));
+  if (PLAN.roadError) a.push('地圖上是順序示意，不是實際道路');
+  if (PLAN.late) a.push('有 ' + PLAN.late + ' 件是排好後才加的，按「重新排序」會一起排');
+  const out = unplaced().length;
+  if (out) a.push('有 ' + out + ' 件沒排進路線');
+  planMsg(a.join('。'), a.length ? 'err' : '');
+  if (out) {
+    const b = document.createElement('button');
+    b.className = 'mini'; b.textContent = '去改地址'; b.onclick = goFixAddr;
+    $('planNote').appendChild(b);
+  }
+}
+
+/** 還沒送、也沒排進路線的包裹（多半是定位失敗） */
+function unplaced() {
+  const inPlan = new Set(PLAN ? PLAN.ordered.map(s => s.id) : []);
+  return Store.stops().filter(s => !s.done && !inPlan.has(s.id));
+}
+
+function goFixAddr() {
+  const s = unplaced()[0];
+  $('listSearch').value = '';
+  renderList();
+  switchView('list');
+  const r = s && document.querySelector('#listBody .row[data-id="' + s.id + '"]');
+  if (r && r.scrollIntoView) r.scrollIntoView({ block: 'center' });
+}
+
+function setStatus(id, txt, cls) {
+  const e = $(id);
+  e.textContent = txt || '';
+  e.className = 'status ' + (cls || '');
+}
+
+function updateTopSub() {
+  const a = Store.stops();
+  const left = a.filter(s => !s.done).length;
+  $('topSub').textContent = a.length ? (a.length + ' 件，待送 ' + left) : '';
+}
+
+function refreshAll() {
+  renderCounters(); renderRecent(); renderList(); updateTopSub(); renderNext();
+  if (PLAN && !PLANNING) planNotes();
+}
+
+/* ---------------------------------------------------------
+ * 浮動提示：連拍時不打斷，但留一個反悔的入口
+ * ------------------------------------------------------- */
+let TOAST_T = null;
+function toast(text, actionLabel, run) {
+  clearTimeout(TOAST_T);
+  let el = $('toast');
+  if (!el) { el = document.createElement('div'); el.id = 'toast'; el.className = 'toast'; document.body.appendChild(el); }
+  el.innerHTML = '<span class="tx"></span>';
+  el.querySelector('.tx').textContent = text;
+  if (actionLabel) {
+    const b = document.createElement('button');
+    b.textContent = actionLabel;
+    b.onclick = () => { clearTimeout(TOAST_T); el.remove(); run && run(); };
+    el.appendChild(b);
+  }
+  TOAST_T = setTimeout(() => el.remove(), 5000);   // 規格：5 秒內可復原
+}
+
+/* ---------------------------------------------------------
+ * 拍照 → 辨識
+ * ------------------------------------------------------- */
+async function shoot(file) {
+  $('confirmCard').hidden = true;
+  setStatus('shootStatus', '壓縮照片…');
+  try {
+    const img = await compressImage(file);
+    setStatus('shootStatus', '辨識中…（' + Math.round(img.bytes / 1024) + ' KB）');
+    const r = await ocrAddress(img.base64);
+    if (!r.address) {
+      setStatus('shootStatus', '照片裡找不到地址，再拍一次或改用打字', 'err');
+      openConfirm({ address: '', name: r.name, phone: r.phone, note: r.note || '沒讀到地址' });
+      return;
+    }
+
+    // 讀得清楚（解析得出門牌、Gemini 沒標註疑慮）就直接收進清單，讓他一張接一張連拍。
+    const parsed = parseAddr(r.address);
+    if (parsed.ok && !r.note) {
+      setStatus('shootStatus', '定位中…');
+      const rec = await addGeocoded(r.address, r.name, r.phone, parsed);
+      setStatus('shootStatus', '');
+      toast(rec.geoError ? ('已加入，但定位失敗：' + rec.geoError)
+            : rec.outOfBounds ? ('已加入，但超出責任範圍　' + (parsed.groupLabel || r.address))
+            : ('已加入　' + (parsed.groupLabel || r.address)),
+            '改這筆', () => editStop(rec));
+      return;
+    }
+
+    setStatus('shootStatus', '');
+    openConfirm(r);
+  } catch (err) {
+    setStatus('shootStatus', err.message || '辨識失敗', 'err');
+  }
+}
+
+function openConfirm(r) {
+  $('cAddr').value = r.address || '';
+  $('cName').value = r.name || '';
+  $('cPhone').value = r.phone || '';
+  const w = $('cWarn');
+  if (r.note) { w.textContent = '辨識提醒：' + r.note; w.hidden = false; }
+  else w.hidden = true;
+  $('confirmCard').hidden = false;
+  $('cSave').disabled = false;
+  if (!r.address) setTimeout(() => $('cAddr').focus(), 100);
+}
+
+/** 地址 → 定位 → 加入清單。連拍與確認卡共用。 */
+async function addGeocoded(address, name, phone, parsed) {
+  const rec = { address: address, name: name || '', phone: phone || '', parsed: parsed || parseAddr(address) };
+  try {
+    const pt = await geocode(address);
+    rec.lat = pt.lat; rec.lng = pt.lng; rec.formatted = pt.formatted;
+    rec.outOfBounds = !inBounds(pt, Store.settings().bounds);
+  } catch (err) {
+    rec.geoError = err.message || '定位失敗';
+  }
+  const saved = Store.addStop(rec);
+  insertIntoPlan(saved);
+  refreshAll();
+  return saved;
+}
+
+async function saveConfirm() {
+  const addr = $('cAddr').value.trim();
+  if (!addr) { setStatus('shootStatus', '地址不可空白', 'err'); return; }
+
+  $('cSave').disabled = true;
+  setStatus('shootStatus', '定位中…');
+
+  const parsed = parseAddr(addr);
+  const rec = {
+    address: addr,
+    name: $('cName').value.trim(),
+    phone: $('cPhone').value.trim(),
+    parsed: parsed
+  };
+
+  try {
+    const pt = await geocode(addr);
+    rec.lat = pt.lat; rec.lng = pt.lng;
+    rec.formatted = pt.formatted;
+    rec.outOfBounds = !inBounds(pt, Store.settings().bounds);
+  } catch (err) {
+    rec.geoError = err.message || '定位失敗';
+  }
+
+  insertIntoPlan(Store.addStop(rec));
+  $('confirmCard').hidden = true;
+  refreshAll();
+
+  if (rec.geoError) setStatus('shootStatus', '已加入，但定位失敗：' + rec.geoError, 'err');
+  else if (rec.outOfBounds) setStatus('shootStatus', '已加入 — 但這筆超出責任範圍', 'err');
+  else setStatus('shootStatus', '已加入：' + (parsed.groupLabel || addr), 'ok');
+}
+
+/* ---------------------------------------------------------
+ * 清單
+ * ------------------------------------------------------- */
+function renderCounters() {
+  const a = Store.stops();
+  const left = a.filter(s => !s.done).length;
+  $('cntTotal').textContent = a.length ? left : 0;
+  $('cntCap').innerHTML = a.length
+    ? (left ? ('件待送，今天共登錄 <b>' + a.length + '</b> 件') : '全部送完了')
+    : '今天還沒登錄包裹';
+}
+
+function renderRecent() {
+  const a = Store.stops().slice().sort((x, y) => y.addedAt - x.addedAt).slice(0, 3);
+  const el = $('recent');
+  if (!a.length) { el.innerHTML = ''; return; }
+  el.innerHTML = '<div class="sheethd"><div class="t">剛剛加入</div></div>'
+    + a.map(s => rowHtml(s, null)).join('');
+  wireRows(el);
+}
+
+function renderList() {
+  const q = $('listSearch').value.trim().toLowerCase();
+  let a = Store.stops().slice();
+  if (PLAN) {
+    const pos = new Map(PLAN.ordered.map((s, i) => [s.id, i]));
+    a.sort((x, y) => (pos.has(x.id) ? pos.get(x.id) : 9e9) - (pos.has(y.id) ? pos.get(y.id) : 9e9));
+  } else {
+    a.sort((x, y) => x.addedAt - y.addedAt);
+  }
+  if (q) a = a.filter(s =>
+    (s.address || '').toLowerCase().includes(q) || (s.name || '').toLowerCase().includes(q));
+
+  const el = $('listBody');
+  $('listCount').textContent = a.length ? (a.length + ' 件') : '';
+  if (!a.length) {
+    el.innerHTML = '<div class="empty">' + (q ? '沒有符合的地址或收件人。' : '還沒有包裹。<br>回拍照頁按下快門就會出現在這裡。') + '</div>';
+    return;
+  }
+  const pos = PLAN ? new Map(PLAN.ordered.map((s, i) => [s.id, i + 1])) : null;
+  el.innerHTML = a.map(s => rowHtml(s, pos ? pos.get(s.id) : null)).join('');
+  wireRows(el);
+}
+
+function rowHtml(s, seq) {
+  const bits = [];
+  if (s.name) bits.push(esc(s.name));
+  if (s.phone) bits.push('<a href="tel:' + esc(s.phone) + '">' + esc(s.phone) + '</a>');
+  bits.push('<button class="mini" data-a="edit">改地址</button>');
+  bits.push('<button class="mini" data-a="del">刪除</button>');
+  const sep = '<span class="sep">|</span>';
+  return '<div class="row' + (s.done ? ' done' : '') + '" data-id="' + s.id + '">'
+    + '<div class="seq' + (seq ? '' : ' s') + '">' + (seq || '—') + '</div>'
+    + '<div class="body">'
+      + '<div class="addr">' + esc(s.address) + '</div>'
+      + '<div class="meta">' + bits.join(sep) + '</div>'
+      + (s.geoError ? '<div class="oob">定位失敗（' + esc(s.geoError) + '），改一下地址再試</div>' : '')
+      + (s.outOfBounds ? '<div class="oob">超出責任範圍</div>' : '')
+    + '</div>'
+    + '<div class="acts"><button class="tick" data-a="tick" aria-label="'
+      + (s.done ? '取消已送達' : '標記已送達') + '"></button></div>'
+    + '</div>';
+}
+
+function wireRows(root) {
+  root.querySelectorAll('.row').forEach(r => {
+    const id = r.dataset.id;
+    r.querySelectorAll('button').forEach(b => {
+      b.onclick = async ev => {
+        ev.stopPropagation();
+        const s = Store.getStop(id);
+        if (!s) return;
+        if (b.dataset.a === 'tick') {
+          s.done = !s.done; Store.saveStops();
+          insertIntoPlan(s);                 // 取消已送達、而它不在路線裡時，要接回來
+          refreshAll(); renderSegments();
+        }
+        if (b.dataset.a === 'del')  { removeFromPlan(id); Store.removeStop(id); refreshAll(); planChanged(); }
+        if (b.dataset.a === 'edit') await editStop(s);
+      };
+    });
+  });
+}
+
+async function editStop(s) {
+  const v = prompt('修改地址', s.address);
+  if (v === null) return;
+  const nv = v.trim();
+  if (!nv) return;
+  s.address = nv;
+  s.parsed = parseAddr(nv);
+  delete s.geoError;
+  delete s.lat; delete s.lng;           // 舊地址的座標不能留著用
+  if (!s.done) removeFromPlan(s.id);
+  Store.saveStops(); refreshAll();
+  try {
+    const pt = await geocode(nv);
+    s.lat = pt.lat; s.lng = pt.lng; s.formatted = pt.formatted;
+    s.outOfBounds = !inBounds(pt, Store.settings().bounds);
+  } catch (e) {
+    s.geoError = e.message;
+  }
+  Store.saveStops();
+  insertIntoPlan(s);
+  refreshAll(); planChanged();
+}
+
+function esc(x) {
+  return String(x == null ? '' : x).replace(/[&<>"]/g,
+    c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+}
+
+/* ---------------------------------------------------------
+ * 路線規劃
+ * ------------------------------------------------------- */
+let PLANNING = false;
+
+async function doPlan() {
+  if (PLANNING) return;
+  const st = Store.settings();
+  const todo = Store.stops().filter(s => !s.done && s.lat != null);
+  if (!todo.length) {
+    const noGeo = Store.stops().some(s => !s.done);
+    planMsg(noGeo ? '待送的地址都還沒定位成功，請先修正地址' : '沒有待送的包裹', 'err');
+    return;
+  }
+
+  PLANNING = true;
+  $('planBtn').disabled = true;
+  if ($('replanBtn')) $('replanBtn').disabled = true;
+  try {
+    planMsg('排序中…');
+    let origin;
+    try { origin = await originPoint(); }
+    catch (e) {
+      if (e.message === NO_ORIGIN) {
+        planMsg('');
+        switchView('set');
+        setStatus('setStatus', '先填出發地址才能排路線', 'err');
+        $('sOrigin').focus();
+      } else planMsg('起點定位失敗：' + e.message, 'err');
+      return;
+    }
+
+    let r, why = '';
+    if (st.strategy === 'geo') {
+      r = { ordered: planGeo(origin, todo).ordered, ways: {}, basis: 'geo' };
+    } else {
+      try {
+        planMsg('查行車距離中…');
+        r = await planDriving(origin, todo, st.side, measureMatrix, matrixLeft());
+      } catch (e) {
+        r = planStraight(origin, todo, st.side);
+        why = whyNoDriving(e);
+        console.warn('行車距離沒查成，改用直線距離', e);
+      }
+    }
+
+    // 等 Google 回覆的時候，他可能又送掉、刪掉或加了幾件
+    const alive = new Set(Store.stops().map(s => s.id));
+    const had = new Set(todo.map(s => s.id));
+    PLAN = {
+      origin: { lat: origin.lat, lng: origin.lng },
+      ordered: r.ordered.filter(s => alive.has(s.id)),
+      ways: r.ways, basis: r.basis, why: why,
+      manual: false, late: 0, roads: null, roadError: null
+    };
+    Store.stops().forEach(s => { if (!had.has(s.id) && !s.done) insertIntoPlan(s); });
+  } finally {
+    PLANNING = false;
+    $('planBtn').disabled = false;
+    if ($('replanBtn')) $('replanBtn').disabled = false;
+  }
+
+  planChanged();
+  renderList();
+}
+
+/** 順序有變：存起來、重畫，再去拿新的實際道路 */
+function planChanged() {
+  if (PLAN && !PLAN.ordered.length) { PLAN = null; Store.clearPlan(); }
+  if (PLAN) {
+    PLAN.roads = null;            // 之前取回的道路不再對應
+    PLAN.roadError = null;
+    savePlan();
+  }
+  renderSegments();
+  renderNext();
+  planNotes();
+  drawMap();
+  if (PLAN) refreshRoads();
+}
+
+function savePlan() {
+  Store.savePlan({ ids: PLAN.ordered.map(s => s.id), manual: PLAN.manual, basis: PLAN.basis, late: PLAN.late });
+}
+
+/* 連按 ↑↓ 時等手停下來才查一次道路，不要每按一下就查一次 */
+let ROADS_T = null, ROADS_RUN = 0;
+function refreshRoads() {
+  clearTimeout(ROADS_T);
+  const run = ++ROADS_RUN;
+  if (!$('v-route').classList.contains('active')) return;    // 切到送件頁時會再叫一次
+  ROADS_T = setTimeout(async () => {
+    const p = PLAN;
+    if (!p) return;
+    let roads = null, err = null;
+    try { roads = await fetchRoads(p.origin, p.ordered.slice()); }
+    catch (e) { err = e.message || '取得路線失敗'; }
+    if (run !== ROADS_RUN || p !== PLAN) return;             // 等的時候順序又變了，這份作廢
+    p.roads = roads; p.roadError = err;
+    renderSegments(); planNotes(); drawMap();
+  }, 900);
+}
+
+/** 重開 App：把今天排好、調過的順序接回來。那時沒有道路資料，切到送件頁才去拿。 */
+async function restorePlan() {
+  const p = Store.plan();
+  if (!p) return;
+  const by = new Map(Store.stops().map(s => [s.id, s]));
+  const ordered = p.ids.map(id => by.get(id)).filter(s => s && s.lat != null);
+  if (!ordered.length) return;
+  let origin;
+  try { origin = await originPoint(); }
+  catch (e) { planMsg('起點定位失敗，連上網路後重開一次，排好的順序還在', 'err'); return; }
+  if (PLAN || PLANNING) return;
+  PLAN = {
+    origin: { lat: origin.lat, lng: origin.lng }, ordered: ordered, ways: {},
+    basis: p.basis, why: '', manual: p.manual, late: p.late, roads: null, roadError: null
+  };
+  renderSegments(); renderNext(); renderList(); planNotes(); drawMap(); refreshRoads();
+}
+
+/**
+ * 排好之後又加了一件：不動原本的順序。
+ * 同一條路還沒走完，就照門牌插進去；沒有這條路就放最後，並提醒可以重新排序。
+ */
+function insertIntoPlan(s) {
+  if (!PLAN || s.lat == null || s.done || PLAN.ordered.includes(s)) return;
+  const a = PLAN.ordered;
+  let lo = -1, hi = -1;
+  a.forEach((x, i) => {
+    if (x.done || x.parsed.groupKey !== s.parsed.groupKey) return;
+    if (lo < 0) { lo = i; hi = i; } else if (i === hi + 1) hi = i;
+  });
+  if (lo < 0) { a.push(s); PLAN.late++; }
+  else {
+    // 這一段現在是照哪種走法排的、順著還是倒著，看得出來就照樣插；看不出來就接在這條路後面
+    const run = a.slice(lo, hi + 1);
+    let at = hi + 1;
+    [Store.settings().side, 'asc'].some(side => [1, -1].some(way => {
+      const cmp = sideComparator(side);
+      if (!run.every((x, i) => !i || cmp(run[i - 1], x) * way <= 0)) return false;
+      const k = run.findIndex(x => cmp(x, s) * way > 0);
+      if (k >= 0) at = lo + k;
+      return true;
+    }));
+    a.splice(at, 0, s);
+  }
+  planChanged();
+}
+
+function removeFromPlan(id) {
+  if (!PLAN) return;
+  PLAN.ordered = PLAN.ordered.filter(s => s.id !== id);
+}
+
+function straightKm(p) {
+  let km = 0, prev = p.origin;
+  p.ordered.forEach(s => { km += haversine(prev, s); prev = s; });
+  return km + haversine(prev, p.origin);
+}
+
+/**
+ * 每段最多 10 站 = 起點 + 9 個中途點 + 終點，剛好不觸發 Pro 計費。
+ * 最後補一段從最後一站回起點。平行發送以免等太久。
+ */
+async function fetchRoads(origin, ordered) {
+  const segs = chunk(ordered, 10);
+  const jobs = segs.map((seg, i) => {
+    const from = i === 0 ? origin : segs[i - 1][segs[i - 1].length - 1];
+    return routeSegment(from, seg.slice(0, -1), seg[seg.length - 1]);
+  });
+  const last = ordered[ordered.length - 1];
+  jobs.push(routeSegment(last, [], origin));
+
+  const out = await Promise.all(jobs);
+  return {
+    legs: out.slice(0, segs.length),
+    back: out[out.length - 1],
+    km: out.reduce((a, b) => a + b.km, 0),
+    min: out.reduce((a, b) => a + b.min, 0)
+  };
+}
+
+function renderSegments() {
+  const el = $('segments');
+  $('planPad').style.display = PLAN ? 'none' : '';
+  $('segSheet').style.display = PLAN ? '' : 'none';
+  if (!PLAN) { $('segSheet').classList.add('closed'); el.innerHTML = ''; return; }
+
+  const left = PLAN.ordered.filter(s => !s.done);
+  if (!left.length) {
+    el.innerHTML = '<div class="empty">今天的都送完了。</div>';
+    $('segHandleTx').textContent = '今天的都送完了';
+    return;
+  }
+
+  // 依目前順序把「連在一起的同一條路」歸成一段。
+  // 被「未送達」排到最後的那件會自成一段，不能併回原本的路，否則順序就跑掉了。
+  const order = [];
+  PLAN.ordered.forEach(s => {
+    const k = s.parsed.groupKey, last = order[order.length - 1];
+    if (last && last.key === k) last.items.push(s);
+    else order.push({ key: k, label: s.parsed.groupLabel, items: [s] });
+  });
+
+  const rd = PLAN.roads;
+  const st = Store.settings();
+  // 抽屜收著時，把手要先講裡面是什麼，才知道要不要拉開
+  $('segHandleTx').textContent =
+    order.length + ' 條路　' + left.length + ' 件待送'
+    + (rd ? '　' + rd.km.toFixed(1) + ' 公里' : '');
+
+  let h = '<button class="ghost small" id="replanBtn">重新排序</button>'
+    + '<div class="totals">'
+    + '<div><b>' + left.length + '</b><span>待送件數</span></div>'
+    + (rd
+        ? '<div><b>' + rd.km.toFixed(1) + '</b><span>實際公里</span></div>'
+          + '<div><b>' + Math.round(rd.min) + '</b><span>行車分鐘</span></div>'
+        : '<div><b>' + straightKm(PLAN).toFixed(1) + '</b><span>直線公里</span></div>')
+    + '<div><b>' + order.length + '</b><span>條路</span></div>'
+    + '</div>'
+    + (PLAN.roadError ? '<div class="roadwarn">地圖上畫的是順序示意直線。' + esc(PLAN.roadError) + '</div>' : '')
+    + '<div class="ghint">按 ↑↓ 可以調整哪條路先走，調過的順序會記住。</div>';
+
+  let n = 0;
+  order.forEach((g, gi) => {
+    const undone = g.items.filter(x => !x.done).length;
+    const from = gi === 0 ? PLAN.origin : order[gi - 1].items[order[gi - 1].items.length - 1];
+    const way = wayText(g);
+    h += '<div class="grp' + (undone ? '' : ' gdone') + '">'
+      + '<div class="ghd">'
+        + '<div><div class="gname">' + esc(g.label) + '</div>'
+        + '<div class="gsub">' + g.items.length + ' 件'
+        + (undone < g.items.length ? '，已送 ' + (g.items.length - undone) : '') + '</div>'
+        + (way ? '<div class="gway">' + way + '</div>' : '') + '</div>'
+        + '<div class="gacts">'
+          + '<button class="gmv" data-mv="up" data-g="' + gi + '"' + (gi === 0 ? ' disabled' : '') + ' aria-label="往前移">↑</button>'
+          + '<button class="gmv" data-mv="down" data-g="' + gi + '"' + (gi === order.length - 1 ? ' disabled' : '') + ' aria-label="往後移">↓</button>'
+          + '<a class="gnav" href="' + navUrl(from, g.items.slice(0, 10), st.mode) + '" target="_blank" rel="noopener">'
+            + '導航<small>整條路 ' + navCapacity(g.items.length) + ' 站'
+            + (g.items.length > 10 ? '（共 ' + g.items.length + '）' : '') + '</small></a>'
+        + '</div></div>';
+    g.items.forEach(s => { n++; h += rowHtml(s, n); });
+    h += '</div>';
+  });
+
+  el.innerHTML = h;
+  $('replanBtn').onclick = () => {
+    if (PLAN.manual && !confirm('重新排序會蓋掉你自己調過的順序，要繼續嗎？')) return;
+    doPlan();
+  };
+  wireRows(el);
+  el.querySelectorAll('.gmv').forEach(b => {
+    b.onclick = () => {
+      const gi = +b.dataset.g, to = b.dataset.mv === 'up' ? gi - 1 : gi + 1;
+      if (to < 0 || to >= order.length) return;
+      const tmp = order[gi]; order[gi] = order[to]; order[to] = tmp;
+      PLAN.ordered = [];
+      order.forEach(g => g.items.forEach(s => PLAN.ordered.push(s)));
+      PLAN.manual = true;
+      planChanged();
+      renderList();
+    };
+  });
+}
+
+/** 這條路怎麼走：單行道，或是從大號往小號走，都要先講，免得他以為排錯 */
+function wayText(g) {
+  const w = PLAN.ways && PLAN.ways[g.key];
+  const a = g.items[0].parsed.no || 0, b = g.items[g.items.length - 1].parsed.no || 0;
+  if (w && w.oneWay && g.items.length > 1) return '疑似單行道，依順向排' + (a > b ? '，從大號走到小號' : '');
+  return (Store.settings().side === 'asc' && a > b) ? '從大號走到小號' : '';
+}
+
+/**
+ * 送件模式 —— 他在路上九成時間看的是這一張。
+ * 只有一件事：下一站在哪、怎麼去、送完按一下。
+ * ------------------------------------------------------- */
+function renderNext() {
+  const el = $('nextCard');
+  if (!PLAN) { el.innerHTML = ''; el.className = ''; return; }
+
+  const left = PLAN.ordered.filter(s => !s.done);
+  if (!left.length) {
+    const out = unplaced().length;
+    el.className = 'nx allDone';
+    el.innerHTML = '<div class="plate"><div class="pin"><div class="ptop">'
+      + (out ? '還有 <em>' + out + '</em> 件沒排進路線' : '今天的都送完了') + '</div></div></div>'
+      + (out ? '<button class="doneBtn fixBtn" id="nFix">去改地址</button>' : '');
+    if (out) $('nFix').onclick = goFixAddr;
+    fitPlate(el);
+    return;
+  }
+
+  const s = left[0];
+  const p = s.parsed || {};
+  // 同一戶的好幾件算同一站，一起送、一起跳過
+  const door = left.filter(x => doorKey(x) === doorKey(s));
+  const total = new Set(PLAN.ordered.map(doorKey)).size;
+  const doorsLeft = new Set(left.map(doorKey)).size;
+  const idx = total - doorsLeft + 1;
+
+  // 上一個送達的點在哪條路？不同條路（或今天第一站）才需要加重導航。
+  const doneList = PLAN.ordered.filter(x => x.done);
+  const prev = doneList.length ? doneList[doneList.length - 1] : null;
+  const newRoad = !prev || prev.parsed.groupKey !== p.groupKey;
+  const st = Store.settings();
+
+  const ticks = [];
+  for (let i = 0; i < total; i++) {
+    ticks.push('<i class="' + (i === idx - 1 ? 'c' : (i < idx - 1 ? 'd' : '')) + '"></i>');
+  }
+
+  el.className = 'nx' + (newRoad ? ' newRoad' : '') + (st.foldNext ? ' fold-in' : '');
+  el.innerHTML =
+      '<div class="prog">' + ticks.join('') + '</div>'
+    + '<div class="progline"><span>第 <b>' + idx + '</b> 站</span>'
+      + '<span class="r">還有 <b>' + (doorsLeft - 1) + '</b> 站'
+        + '<button class="fold" id="nFold" type="button" aria-label="收合或展開下一站">'
+        + '<i></i></button></span></div>'
+    + plateHtml(s, p)
+    + '<div class="nact">'
+      + '<button class="obtn" id="nSkip">未送達</button>'
+      + '<a class="obtn' + (newRoad ? '' : ' dim') + '" id="nGo" href="'
+        + navToUrl(s, st.mode) + '" target="_blank" rel="noopener">'
+        + '<span><span class="tri">\u25B2</span>導航</span><small>只到這一站</small></a>'
+      + '<span class="ncnt"><b>' + door.length + '</b> 件</span>'
+    + '</div>'
+    + '<button class="doneBtn" id="nDone">'
+      + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4"'
+      + ' stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5.5 5.5L20 6"/></svg>'
+      + '已送達</button>';
+
+  fitPlate(el);
+
+  $('nFold').onclick = () => {
+    const fold = !Store.settings().foldNext;
+    Store.saveSettings({ foldNext: fold });
+    el.classList.toggle('fold-in', fold);
+    fitPlate(el);
+    fitMap();
+  };
+
+  $('nDone').onclick = () => {
+    const mark = v => {
+      door.forEach(x => { x.done = v; });
+      Store.saveStops(); refreshAll(); renderSegments(); drawMap();
+    };
+    mark(true);
+    toast('已送達' + (door.length > 1 ? ' ' + door.length + ' 件' : '') + '　' + (p.groupLabel || s.address),
+          '復原', () => mark(false));
+  };
+  $('nSkip').onclick = () => {
+    const was = door.map(x => PLAN.ordered.indexOf(x));
+    const rest = () => PLAN.ordered.filter(x => !door.includes(x));
+    PLAN.ordered = rest().concat(door);
+    planChanged(); renderList();
+    toast('未送達' + (door.length > 1 ? ' ' + door.length + ' 件' : '') + '，排到最後', '復原', () => {
+      if (!PLAN || !door.every(x => PLAN.ordered.includes(x))) return;
+      const a = rest();
+      door.forEach((x, k) => a.splice(was[k], 0, x));     // 由前往後放回原位
+      PLAN.ordered = a;
+      planChanged(); renderList();
+    });
+  };
+}
+
+/* 門牌上的數字改用 Barlow，並在中文與數字之間留一點空隙 */
+function plateNum(t) {
+  return esc(String(t)).replace(/(\d+)/g, ' <em>$1</em> ').replace(/\s+/g, ' ').trim();
+}
+
+/** 同一戶：路段、號、之幾號、樓層都相同才算同一站，不同樓層分開送 */
+function doorKey(s) {
+  const p = s.parsed || {};
+  return p.ok ? [p.groupKey, p.no, p.sub || 0, p.floor || 0, p.floorSub || 0].join('|') : 'addr|' + s.address;
+}
+
+function plateHtml(s, p) {
+  // 地址沒解析出門牌號時，整張門牌只放原始地址，不要硬湊出一個號碼
+  if (!p.ok) {
+    return '<div class="plate noparse"><div class="pin">'
+      + '<span class="screw l"></span><span class="screw r"></span>'
+      + '<div class="ptop">' + plateNum(s.address) + '</div>'
+      + '<div class="pmain"><span class="pno">地址待確認</span></div>'
+      + '</div></div>';
+  }
+  const no = (p.sub ? '之 ' + p.sub + ' ' : '') + '號';
+  const fl = p.floor ? (p.floor + ' 樓' + (p.floorSub ? '之 ' + p.floorSub : '')) : '';
+  return '<div class="plate"><div class="pin">'
+    + '<span class="screw l"></span><span class="screw r"></span>'
+    + '<div class="ptop">' + plateNum(p.groupLabel || '') + '</div>'
+    + '<div class="pmain">'
+      + '<span class="pnum">' + p.no + '</span>'
+      + '<span class="pside">'
+        + '<span class="pno">' + plateNum(no) + '</span>'
+        + (fl ? '<span class="pfl">' + plateNum(fl) + '</span>' : '')
+      + '</span>'
+    + '</div></div></div>';
+}
+
+/* 字太長就縮小，不截斷也不換行 */
+function fitOneLine(el, max, min) {
+  if (!el) return;
+  let size = max, guard = 0;
+  el.style.fontSize = size + 'px';
+  while (el.scrollWidth > el.clientWidth + 1 && size > min && guard++ < 60) {
+    size -= 1;
+    el.style.fontSize = size + 'px';
+  }
+}
+
+function fitPlate(root) {
+  root = root || $('nextCard');
+  if (!root) return;
+  // 畫面還沒顯示（或字型還沒載完）時量出來的寬度是 0，量了也沒意義，
+  // 交給 refitPlate 在可見之後再跑一次。
+  const probe = root.querySelector('.ptop');
+  if (!probe || !probe.clientWidth) return;
+  const fold = root.classList.contains('fold-in');
+  fitOneLine(root.querySelector('.ptop'), fold ? 18 : 27, fold ? 11 : 14);
+  const main = root.querySelector('.pmain'), num = root.querySelector('.pnum');
+  if (!main || !num) return;
+  // 整列（號碼＋號＋樓）要一起塞得下，縮的是最大的那個號碼
+  let size = fold ? 30 : 100, guard = 0;
+  num.style.fontSize = '';           // 由 .pmain 的基準字級帶動，維持主從比例
+  main.style.fontSize = size + 'px';
+  while (main.scrollWidth > main.clientWidth + 1 && size > (fold ? 16 : 40) && guard++ < 90) {
+    size -= 2;
+    main.style.fontSize = size + 'px';
+  }
+}
+
+/* 切到送件頁、字型載入完成、轉向之後都要重算一次門牌字級 */
+function refitPlate() {
+  const el = $('nextCard');
+  if (!el || !el.classList.contains('nx')) return;
+  requestAnimationFrame(() => fitPlate(el));
+}
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(refitPlate);
+window.addEventListener('resize', refitPlate);
+window.addEventListener('orientationchange', refitPlate);
+
+/* ---------------------------------------------------------
+ * 地圖（Google Maps JavaScript API）
+ *
+ * 用 Google 的地圖而不是 Leaflet／OSM，是因為 Maps Platform 條款
+ * 3.2.3(e) 不允許把 Core Services（Geocoding、Routes）的結果
+ * 放在非 Google 的地圖上。
+ * ------------------------------------------------------- */
+
+/* 低彩度底圖、藏掉店家圖示，讓藍色路線和門牌成為畫面上唯一的重點 */
+const MAP_STYLE = [
+  { elementType: 'geometry', stylers: [{ saturation: -82 }, { lightness: 8 }] },
+  { elementType: 'labels.icon', stylers: [{ visibility: 'off' }] },
+  { elementType: 'labels.text.fill', stylers: [{ color: '#6B7280' }] },
+  { elementType: 'labels.text.stroke', stylers: [{ color: '#FFFFFF' }, { weight: 3 }] },
+  { featureType: 'poi', stylers: [{ visibility: 'off' }] },
+  { featureType: 'transit', stylers: [{ visibility: 'off' }] },
+  { featureType: 'water', elementType: 'geometry', stylers: [{ color: '#DCE3EA' }] },
+  { featureType: 'landscape', elementType: 'geometry', stylers: [{ color: '#F2F3F4' }] },
+  { featureType: 'road', elementType: 'geometry.fill', stylers: [{ color: '#FFFFFF' }] },
+  { featureType: 'road', elementType: 'geometry.stroke', stylers: [{ color: '#E6E8EA' }] },
+  { featureType: 'road.arterial', elementType: 'labels', stylers: [{ visibility: 'simplified' }] },
+  { featureType: 'administrative', elementType: 'geometry', stylers: [{ visibility: 'off' }] }
+];
+
+let MAPOBJ = [];        // 這次畫上去的線與標記，重畫時要清掉
+let PlateOverlay = null;
+let MAPFAIL = false;
+let MAPDIRTY = false;   // 送件頁沒顯示時先記著，切過來再畫
+let MAPBOUNDS = null;
+
+/* 地圖只建立一次。換站、切分頁都只是更新上面的東西，
+   重新 new 一次 Map 會多算一次 Dynamic Maps 的費用。 */
+let MAPWAIT = null;
+function ensureMap() {
+  if (MAP) return Promise.resolve(MAP);
+  // 還在載入時又被叫到，就等同一個，不要建出第二張地圖
+  if (!MAPWAIT) MAPWAIT = createMap_().finally(() => { MAPWAIT = null; });
+  return MAPWAIT;
+}
+
+async function createMap_() {
+  const maps = await loadMaps();
+  const { Map } = await maps.importLibrary('maps');
+  MAP = new Map($('map'), {
+    center: { lat: 23.7, lng: 121 },      // 一畫路線就會移過去，這裡只是載入時的畫面
+    zoom: 7,
+    disableDefaultUI: true,
+    zoomControl: true,
+    // 縮放鈕放右上，右下與左下要留給 Google 的標誌與版權文字
+    zoomControlOptions: { position: google.maps.ControlPosition.RIGHT_TOP },
+    clickableIcons: false,
+    keyboardShortcuts: false,
+    gestureHandling: 'greedy',
+    styles: MAP_STYLE
+  });
+  definePlateOverlay();
+  return MAP;
+}
+
+/* 用 OverlayView 畫 HTML 標記，才能跟下方的大門牌是同一套視覺 */
+function definePlateOverlay() {
+  if (PlateOverlay) return;
+  PlateOverlay = class extends google.maps.OverlayView {
+    constructor(pos, html, cls) { super(); this.pos = pos; this.html = html; this.cls = cls; }
+    onAdd() {
+      this.div = document.createElement('div');
+      this.div.className = 'mk ' + this.cls;
+      this.div.innerHTML = this.html;
+      this.getPanes().floatPane.appendChild(this.div);
+    }
+    draw() {
+      if (!this.div) return;
+      const pt = this.getProjection().fromLatLngToDivPixel(this.pos);
+      if (!pt) return;
+      this.div.style.left = pt.x + 'px';
+      this.div.style.top = pt.y + 'px';
+    }
+    onRemove() { if (this.div) { this.div.remove(); this.div = null; } }
+  };
+}
+
+function clearMapObjects() {
+  MAPOBJ.forEach(o => { try { o.setMap(null); } catch (e) {} });
+  MAPOBJ = [];
+}
+
+function mapOffline(msg) {
+  MAPFAIL = true;
+  const el = $('map');
+  if (el) el.innerHTML = '<div class="mapoff">' + esc(msg) + '</div>';
+}
+
+/* 地圖大小變了（抽屜或下一站收合）就把整條路線重新框一次。
+   Google 地圖自己會跟著容器改大小，不需要另外通知它。 */
+function fitMap() {
+  if (!MAP || !MAPBOUNDS) return;
+  // 下方留多一點，才不會壓到 Google 的標誌與版權文字
+  requestAnimationFrame(() => MAP.fitBounds(MAPBOUNDS, { top: 30, right: 26, bottom: 46, left: 26 }));
+}
+
+async function drawMap() {
+  if (!$('v-route').classList.contains('active')) { MAPDIRTY = true; return; }
+  MAPDIRTY = false;
+  if (!PLAN) { clearMapObjects(); return; }
+  let map;
+  try {
+    map = await ensureMap();
+  } catch (e) {
+    // 沒網路或金鑰有問題時地圖不顯示，但下一站、清單、已送達都照常能用
+    mapOffline('地圖載入不了，投遞功能不受影響');
+    return;
+  }
+  if (MAPFAIL) { MAPFAIL = false; }
+  clearMapObjects();
+  if (!PLAN) return;                 // 等地圖載入的時候，清單可能已經被清空
+
+  const B = new google.maps.LatLngBounds();
+  const o = { lat: PLAN.origin.lat, lng: PLAN.origin.lng };
+  const pts = [o];
+  B.extend(o);
+
+  PLAN.ordered.forEach(s => { pts.push({ lat: s.lat, lng: s.lng }); B.extend({ lat: s.lat, lng: s.lng }); });
+  pts.push(o);
+
+  if (PLAN.roads) {
+    PLAN.roads.legs.concat([PLAN.roads.back]).forEach((leg, i) => {
+      if (!leg.path || !leg.path.length) return;
+      const path = leg.path.map(p => ({ lat: p[0] !== undefined ? p[0] : p.lat,
+                                        lng: p[1] !== undefined ? p[1] : p.lng }));
+      MAPOBJ.push(new google.maps.Polyline({
+        path: path, map: map, strokeColor: '#123E9C',
+        strokeWeight: 6, strokeOpacity: i % 2 ? 0.55 : 0.95, zIndex: 2
+      }));
+    });
+  } else {
+    // 畫不出實際道路時，用虛線直線表示順序，不要假裝那是真的路
+    MAPOBJ.push(new google.maps.Polyline({
+      path: pts, map: map, strokeColor: '#123E9C', strokeOpacity: 0,
+      zIndex: 1,
+      icons: [{ icon: { path: google.maps.SymbolPath.CIRCLE, scale: 2.4,
+                        fillColor: '#123E9C', fillOpacity: 0.5, strokeOpacity: 0 },
+                offset: '0', repeat: '9px' }]
+    }));
+  }
+
+  // 起點
+  MAPOBJ.push(mk(o, '<div class="mk-dep">起</div>', 'z1'));
+
+  // 接下來三站用門牌標出來，其餘只留小點，畫面才不會被一百個號碼塞滿
+  const upcoming = PLAN.ordered.filter((x, i, a) => !x.done
+    && a.findIndex(y => !y.done && doorKey(y) === doorKey(x)) === i).slice(0, 3);
+  PLAN.ordered.forEach((s, i) => {
+    const pos = { lat: s.lat, lng: s.lng };
+    const rank = upcoming.indexOf(s);
+    if (rank >= 0) {
+      const label = (s.parsed && s.parsed.ok) ? String(s.parsed.no) : String(i + 1);
+      MAPOBJ.push(mk(pos, '<div class="mk-plate' + (rank === 0 ? ' now' : '') + '">'
+        + esc(label) + '</div>', rank === 0 ? 'z3' : 'z2'));
+    } else {
+      MAPOBJ.push(mk(pos, '<div class="mk-sm' + (s.done ? ' done' : '') + '"></div>', 'z0'));
+    }
+  });
+
+  MAPBOUNDS = B;
+  fitMap();
+}
+
+function mk(pos, html, cls) {
+  const ov = new PlateOverlay(new google.maps.LatLng(pos.lat, pos.lng), html, cls);
+  ov.setMap(MAP);
+  return ov;
+}
+
+/* ---------------------------------------------------------
+ * 設定
+ * ------------------------------------------------------- */
+function loadSettingsForm() {
+  const s = Store.settings();
+  $('sOrigin').value = s.origin || '';
+  $('sMapKey').value = s.mapKey || '';
+  $('sAiKey').value = s.aiKey || '';
+  $('sModel').value = s.model || DEFAULTS.model;
+  $('sMode').value = s.mode || 'DRIVE';
+  $('sAvoidHw').checked = !!s.avoidHw;
+  $('sStrategy').value = s.strategy || 'hybrid';
+  $('sSide').value = s.side || 'asc';
+  if (s.bounds) {
+    $('sN').value = s.bounds.north; $('sS').value = s.bounds.south;
+    $('sE').value = s.bounds.east;  $('sW').value = s.bounds.west;
+  }
+  $('originStatus').textContent = !s.origin ? '' : Store.geoCache()[normalizeAddr(s.origin)] ? '已定位' : '尚未定位';
+  renderUsage();
+}
+
+function renderUsage() {
+  const u = Store.usage();
+  $('useLine').textContent = '行車距離：今天查了 ' + u.dayN + ' 筆（上限 ' + MATRIX_DAILY_CAP + '），這個月 ' + u.monthN + ' 筆';
+}
+
+function saveSettingsForm() {
+  const s = Store.settings();
+  const newOrigin = $('sOrigin').value.trim();
+  const patch = {
+    origin: newOrigin,
+    mapKey: $('sMapKey').value.trim(),
+    aiKey: $('sAiKey').value.trim(),
+    model: $('sModel').value.trim() || DEFAULTS.model,
+    mode: $('sMode').value,
+    avoidHw: $('sAvoidHw').checked,
+    strategy: $('sStrategy').value,
+    side: $('sSide').value
+  };
+  const originChanged = newOrigin !== s.origin;
+  const sortChanged = ['mode', 'avoidHw', 'strategy', 'side'].some(k => patch[k] !== s[k]);
+
+  const b = { north: $('sN').value.trim(), south: $('sS').value.trim(),
+              east: $('sE').value.trim(),  west: $('sW').value.trim() };
+  const filled = Object.values(b).filter(v => v !== '');
+  if (filled.length === 0) patch.bounds = null;
+  else if (filled.length < 4) { setStatus('setStatus', '責任範圍四個欄位要嘛全填，要嘛全空', 'err'); return; }
+  else if (+b.north <= +b.south) { setStatus('setStatus', '北邊界緯度要大於南邊界', 'err'); return; }
+  else if (+b.east <= +b.west)   { setStatus('setStatus', '東邊界經度要大於西邊界', 'err'); return; }
+  else patch.bounds = b;
+
+  const keyChanged = patch.mapKey !== s.mapKey;
+  Store.saveSettings(patch);
+  // 起點換了，原本的順序就不成立；其他設定改了不動順序，重新排序時才套用
+  if (originChanged && PLAN) { PLAN = null; Store.clearPlan(); refreshAll(); renderSegments(); planMsg(''); drawMap(); }
+  loadSettingsForm();
+
+  if (keyChanged && _mapsLoaded) {
+    setStatus('setStatus', '已儲存。地圖金鑰換了，要重新整理頁面才會生效。', 'err');
+    if (confirm('地圖金鑰已更換，需要重新整理頁面才生效。現在重新整理？')) location.reload();
+    return;
+  }
+  _mapsPromise = null;
+  setStatus('setStatus', PLAN && sortChanged ? '已儲存。今天排好的順序沒有動，按「重新排序」才會套用新設定' : '已儲存', 'ok');
+}
+
+async function testConnections() {
+  setStatus('setStatus', '測試中…');
+  saveSettingsForm();
+  const msgs = [];
+
+  try {
+    const pt = await originPoint();
+    msgs.push('✓ Google 地圖：起點定位成功');
+    $('originStatus').textContent = '已定位' + (pt.formatted ? '：' + pt.formatted : '');
+  } catch (e) { msgs.push('✗ ' + (e.message === NO_ORIGIN ? NO_ORIGIN : 'Google 地圖：' + e.message)); }
+
+  // 1x1 白點：只是要讓 Google 回一次話，確認金鑰與模型名稱可用。
+  // 空白圖片本來就辨識不出地址，所以只有金鑰／權限／模型／用量的錯誤才算失敗。
+  const px = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const probe = async () => {
+    try { await ocrAddress(px); return null; }
+    catch (e) {
+      const m = e.message || '';
+      return /金鑰|權限|找不到模型|用量/.test(m) ? m : null;
+    }
+  };
+
+  let gerr = await probe();
+  if (gerr && /找不到模型/.test(gerr)) {
+    // 模型代號被 Google 汰換了：問一次這把金鑰有哪些可用，換上去再試一次
+    try {
+      const alt = pickOcrModel(await listModels());
+      if (!alt) throw new Error('這把金鑰沒有可用的辨識模型');
+      Store.saveSettings({ model: alt });
+      $('sModel').value = alt;
+      const again = await probe();
+      if (again) throw new Error(again);
+      gerr = null;
+      msgs.push('✓ Gemini：原本的模型已停用，已自動改用「' + alt + '」');
+    } catch (e2) { gerr = e2.message || gerr; }
+  }
+  if (gerr) msgs.push('✗ Gemini：' + gerr);
+  else if (!msgs.some(m => /Gemini/.test(m))) msgs.push('✓ Gemini：金鑰與模型可用');
+
+  const bad = msgs.some(m => m[0] === '✗');
+  setStatus('setStatus', msgs.join('　'), bad ? 'err' : 'ok');
+}
+
+function boundsFromHere() {
+  if (!navigator.geolocation) { setStatus('setStatus', '這支瀏覽器不支援定位', 'err'); return; }
+  setStatus('setStatus', '取得目前位置…');
+  navigator.geolocation.getCurrentPosition(p => {
+    const d = 0.018;  // 約 2 公里
+    $('sN').value = (p.coords.latitude + d).toFixed(4);
+    $('sS').value = (p.coords.latitude - d).toFixed(4);
+    $('sE').value = (p.coords.longitude + d).toFixed(4);
+    $('sW').value = (p.coords.longitude - d).toFixed(4);
+    setStatus('setStatus', '已帶入目前位置 ±2 公里，請自行調整後儲存', 'ok');
+  }, err => setStatus('setStatus', '取得位置失敗：' + err.message, 'err'), { timeout: 8000 });
+}
