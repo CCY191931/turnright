@@ -1,6 +1,6 @@
 /* 離線快取：只快取 App 本體，地圖與 API 一律走網路 */
 /* 版本號要跟 js/core.js 的 APP_VERSION 一致，release.sh 會自動同步 */
-const CACHE = 'turnright-v1.7.0';
+const CACHE = 'turnright-v1.7.1';
 const SHELL = [
   './', './index.html', './css/app.css',
   './js/core.js', './js/api.js', './js/ui.js',

@@ -144,12 +144,14 @@ function pickOcrModel(names) {
 function geminiFail_(status, text, model) {
   const e = new Error(geminiErr(status, text, model));
   const m = /"status":\s*"([A-Z_]+)"/.exec(text || '');
+  e.status = status;
   e.detail = 'HTTP ' + status + (m ? ' ' + m[1] : '');
   return e;
 }
 
 function geminiErr(status, text, model) {
   if (status === 400 && /API key not valid/i.test(text)) return 'Gemini 金鑰無效，請到設定頁重貼';
+  if (status === 402) return 'Gemini 的預付餘額用完了，到 AI Studio 儲值後就能用';
   if (status === 403) return 'Gemini 金鑰沒有權限，確認已啟用 Generative Language API';
   if (status === 404) return '找不到模型「' + model + '」，請到設定頁換一個模型名稱';
   if (status === 429) return '超過用量上限，稍等一下再拍，或改用付費方案';

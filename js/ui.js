@@ -187,7 +187,7 @@ async function shoot(files) {
       } catch (err) {
         why = err.message || '辨識失敗';
         // 金鑰、用量或網路的問題，後面每一張都會一樣，不要再浪費時間
-        if (many && (err.net || /金鑰|權限|找不到模型|用量/.test(why))) { from = done + 1; break; }
+        if (many && (err.net || /金鑰|權限|找不到模型|用量|餘額/.test(why))) { from = done + 1; break; }
         bad.push(done + 1);
       }
       done++;
@@ -1170,13 +1170,14 @@ async function testConnections() {
   } catch (e) { if (e.message !== NO_ORIGIN) ErrLog.add('測試連線・地圖', e); msgs.push('✗ ' + (e.message === NO_ORIGIN ? NO_ORIGIN : 'Google 地圖：' + e.message)); }
 
   // 1x1 白點：只是要讓 Google 回一次話，確認金鑰與模型名稱可用。
-  // 空白圖片本來就辨識不出地址，所以只有金鑰／權限／模型／用量的錯誤才算失敗。
+  // 空白圖片本來就辨識不出地址，Google 也可能嫌圖太小而回 400，這兩種都算通過；其他錯誤都要講出來。
   const px = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
   const probe = async () => {
     try { await ocrAddress(px); return null; }
     catch (e) {
       const m = e.message || '';
-      return /金鑰|權限|找不到模型|用量/.test(m) ? m : null;
+      const fine = !e.net && (!e.status || (e.status === 400 && !/金鑰/.test(m))) && !/金鑰/.test(m);
+      return fine ? null : (m || '沒有回應');
     }
   };
 

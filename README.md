@@ -36,6 +36,7 @@ API 金鑰只存在你手機的瀏覽器裡，**程式碼裡沒有任何金鑰**
 1. 開 [aistudio.google.com](https://aistudio.google.com) →「Get API key」
 2. 選**剛才那個 Cloud 專案**來建立金鑰（這樣會走付費方案，不會被免費額度的每日上限卡住）
 3. 複製下來
+4. 到 AI Studio 的 Billing 頁看餘額。預付方案要先儲值（最低 US$5），餘額是 0 會出現 HTTP 402
 
 ---
 
@@ -143,6 +144,7 @@ python3 serve.py
 | 「金鑰被拒絕」 | 網站限制沒加對。到 Cloud Console 確認網址後面有 `/*`，改完等幾分鐘生效 |
 | 「確認已啟用 Geocoding API」 | 三個 API 沒全部啟用，或帳單沒綁 |
 | 「找不到模型」 | Google 常改模型名稱。到 AI Studio 看現在的名稱，貼到設定頁的「Gemini 模型」 |
+| 「預付餘額用完了」（HTTP 402） | Gemini 付費專案是先儲值再扣款，餘額是 0 就不能辨識。到 AI Studio 的 Billing 頁儲值 |
 | 「超過用量上限」 | 金鑰還在免費方案。回 AI Studio 把金鑰改成連結到有付費的 Cloud 專案 |
 | 相機叫不出來 | 網址一定要是 `https://`，`http://` 不給用相機 |
 | 換了地圖金鑰沒生效 | 需要重新整理頁面，App 會問你 |
