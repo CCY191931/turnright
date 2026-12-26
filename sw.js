@@ -1,6 +1,6 @@
 /* 離線快取：只快取 App 本體，地圖與 API 一律走網路 */
 /* 版本號要跟 js/core.js 的 APP_VERSION 一致，release.sh 會自動同步 */
-const CACHE = 'turnright-v1.6.3';
+const CACHE = 'turnright-v1.6.4';
 const SHELL = [
   './', './index.html', './css/app.css',
   './js/core.js', './js/api.js', './js/ui.js',
@@ -12,7 +12,7 @@ const SHELL = [
 ];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
@@ -31,7 +31,8 @@ self.addEventListener('fetch', e => {
   if (u.origin === location.origin) {
     // App 本體：網路優先，失敗回快取（離線也打得開清單）
     e.respondWith(
-      fetch(e.request)
+      // no-cache：每次都跟網站確認有沒有新版，不然改版後最多要等十分鐘才看得到
+      fetch(e.request, { cache: 'no-cache' })
         .then(r => {
           // 只收正常的檔案：錯誤頁和轉址不能存，否則離線時會打開到那一頁
           if (r.ok && !r.redirected && r.type === 'basic') {
