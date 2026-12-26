@@ -33,7 +33,7 @@ self.addEventListener('fetch', e => {
     e.respondWith(
       fetch(e.request)
         .then(r => {
-          // 只收正常的檔案：通關密碼頁（401）和轉址不能存，否則離線時會打開到那一頁
+          // 只收正常的檔案：錯誤頁和轉址不能存，否則離線時會打開到那一頁
           if (r.ok && !r.redirected && r.type === 'basic') {
             const copy = r.clone();
             caches.open(CACHE).then(c => c.put(e.request, copy));
