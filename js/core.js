@@ -2,7 +2,7 @@
  * core.js — 設定儲存、台灣地址解析、排序演算法
  * ======================================================= */
 
-const APP_VERSION = '1.7.1';
+const APP_VERSION = '1.8.0';
 
 /* 條款上限：lat/lng 暫存不得超過 30 個連續日曆天 */
 const GEO_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -23,6 +23,39 @@ const DEFAULTS = {
   foldNext: false
 };
 
+/* 設定的備份，放在瀏覽器的另一個儲存空間（IndexedDB），一樣只在這支手機裡。
+   任何一步失敗都當作沒有備份，不影響正常使用。 */
+const SetBackup = {
+  _db() {
+    return new Promise((res, rej) => {
+      const q = indexedDB.open('turnright', 1);
+      q.onupgradeneeded = () => q.result.createObjectStore('kv');
+      q.onsuccess = () => res(q.result);
+      q.onerror = q.onblocked = () => rej(q.error);
+    });
+  },
+  _chain: Promise.resolve(),
+  put(txt) {
+    if (typeof indexedDB === 'undefined') return this._chain;
+    // 排隊寫，連續存兩次時才不會舊的蓋掉新的
+    this._chain = this._chain.then(() => this._db()).then(db => new Promise(res => {
+      const t = db.transaction('kv', 'readwrite');
+      t.objectStore('kv').put(txt, 'settings');
+      t.oncomplete = t.onerror = t.onabort = () => { db.close(); res(); };
+    })).catch(() => {});
+    return this._chain;
+  },
+  get() {
+    if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+    const read = this._db().then(db => new Promise(res => {
+      const q = db.transaction('kv').objectStore('kv').get('settings');
+      q.onsuccess = () => { db.close(); res(q.result || null); };
+      q.onerror = () => { db.close(); res(null); };
+    })).catch(() => null);
+    return Promise.race([read, new Promise(r => setTimeout(() => r(null), 1500))]);   // 卡住也不能擋住開 App
+  }
+};
+
 const Store = {
   _s: null,
   _d: null,
@@ -41,9 +74,34 @@ const Store = {
     return this._s;
   },
   saveSettings(patch) {
-    this._s = Object.assign(this.settings(), patch || {});
-    localStorage.setItem('pr_set', JSON.stringify(this._s));
+    this._s = Object.assign(this.settings(), patch || {}, { savedAt: Date.now() });
+    const txt = JSON.stringify(this._s);
+    SetBackup.put(txt);                    // 先送備份，下面那行就算失敗也還有一份
+    localStorage.setItem('pr_set', txt);
     return this._s;
+  },
+
+  /** 開 App 時設定整個是空的，就看備份有沒有。有帶回來回傳 true */
+  async restoreSettings() {
+    const s = this.settings();
+    if (s.savedAt || s.mapKey || s.aiKey || s.origin) { SetBackup.put(JSON.stringify(s)); return false; }   // 舊版存的也補一份
+    let b = null;
+    try { b = JSON.parse(await SetBackup.get() || 'null'); } catch (e) {}
+    if (!b || !(b.mapKey || b.aiKey || b.origin)) return false;
+    this._s = Object.assign({}, DEFAULTS, b);
+    try { localStorage.setItem('pr_set', JSON.stringify(this._s)); } catch (e) {}
+    ErrLog.add('讀取設定', '主要的那份不見了，已從備份帶回來');
+    return true;
+  },
+
+  /** 這個瀏覽器到底存不存得住（無痕模式、關掉網站資料時會存不住） */
+  canKeep() {
+    try {
+      localStorage.setItem('pr_try', '1');
+      const ok = localStorage.getItem('pr_try') === '1';
+      localStorage.removeItem('pr_try');
+      return ok;
+    } catch (e) { return false; }
   },
 
   /** 今日清單；跨日自動開新的一天 */
@@ -191,7 +249,8 @@ const ErrLog = {
         + '，' + (navigator.standalone ? '主畫面圖示' : '瀏覽器') + '，' + (navigator.onLine === false ? '沒有網路' : '有網路'),
       '設定：' + st.mode + '／' + st.strategy + '／' + st.side + '／' + maskPrivate(st.model || '')
         + '，地圖金鑰' + (st.mapKey ? '有' : '沒有') + '，Gemini 金鑰' + (st.aiKey ? '有' : '沒有')
-        + '，出發地址' + (st.origin ? '有' : '沒有'),
+        + '，出發地址' + (st.origin ? '有' : '沒有')
+        + '，' + (st.savedAt ? when(st.savedAt) + ' 存的' : '還沒存過') + (Store.canKeep() ? '' : '，這個瀏覽器存不住資料'),
       '今天：' + s.length + ' 件，已送 ' + s.filter(x => x.done).length + '，定位失敗 ' + s.filter(x => x.geoError).length
         + '，行車距離查了 ' + Store.usage().dayN + ' 筆',
       ''

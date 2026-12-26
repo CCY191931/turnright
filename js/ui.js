@@ -8,7 +8,8 @@ let MAP = null, PLAN = null;
 /* ---------------------------------------------------------
  * 啟動
  * ------------------------------------------------------- */
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
+  await Store.restoreSettings();          // 平常馬上就過，只有設定是空的才會去找備份
   loadSettingsForm();
   bind();
   renderCounters();
@@ -22,6 +23,8 @@ document.addEventListener('DOMContentLoaded', () => {
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch(e => ErrLog.add('離線功能', e));
   }
+  // 請系統不要在空間不足時清掉這個 App 的資料
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   const st0 = Store.settings();
   if (!st0.mapKey || !st0.aiKey || !st0.origin) {
     switchView('set');
@@ -57,7 +60,14 @@ function bind() {
 
   $('planBtn').onclick = () => doPlan();
 
-  $('saveSet').onclick = saveSettingsForm;
+  $('saveSet').onclick = () => saveSettingsForm();
+  // 填完就存，不靠他記得按「儲存設定」
+  document.querySelectorAll('#v-set input, #v-set select').forEach(e => e.addEventListener('change', () => saveSettingsForm(true)));
+  // 打到一半就切走或關掉 App，欄位不會送出 change，所以離開前再存一次
+  const flush = () => { if (settingsDirty()) saveSettingsForm(true); };
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
+  window.addEventListener('pagehide', flush);
+
   $('testSet').onclick = testConnections;
   $('errCopy').onclick = copyErrs;
   $('errClear').onclick = () => { ErrLog.clear(); renderErrs(); setStatus('errStatus', '已清除', 'ok'); };
@@ -1076,9 +1086,15 @@ function loadSettingsForm() {
     $('sN').value = s.bounds.north; $('sS').value = s.bounds.south;
     $('sE').value = s.bounds.east;  $('sW').value = s.bounds.west;
   }
-  $('originStatus').textContent = !s.origin ? '' : Store.geoCache()[normalizeAddr(s.origin)] ? '已定位' : '尚未定位';
+  showOriginState();
+  renderKeep();
   renderUsage();
   renderErrs();
+}
+
+function showOriginState() {
+  const s = Store.settings();
+  $('originStatus').textContent = !s.origin ? '' : Store.geoCache()[normalizeAddr(s.origin)] ? '已定位' : '尚未定位';
 }
 
 /* 錯誤紀錄：畫面上只列最近五筆，複製時全部帶走 */
@@ -1118,7 +1134,24 @@ function renderUsage() {
   $('useLine').textContent = '行車距離：今天查了 ' + u.dayN + ' 筆（上限 ' + MATRIX_DAILY_CAP + '），這個月 ' + u.monthN + ' 筆';
 }
 
-function saveSettingsForm() {
+/** 告訴他現在記住了什麼，存不住的時候也要講 */
+function renderKeep() {
+  const s = Store.settings(), el = $('keepLine');
+  if (!Store.canKeep()) { el.textContent = '這個瀏覽器存不住資料，關掉就會不見。請用 Safari 一般視窗打開，再加到主畫面'; return; }
+  const a = [s.origin && '出發地址', s.mapKey && '地圖金鑰', s.aiKey && 'Gemini 金鑰'].filter(Boolean);
+  el.textContent = a.length ? '這支手機已記住：' + a.join('、') : '填完會自動儲存';
+}
+
+function settingsDirty() {
+  const s = Store.settings();
+  return $('sOrigin').value.trim() !== (s.origin || '') || $('sMapKey').value.trim() !== (s.mapKey || '')
+    || $('sAiKey').value.trim() !== (s.aiKey || '') || ($('sModel').value.trim() || DEFAULTS.model) !== s.model;
+}
+
+let KEY_CHANGED = false;       // 地圖載入後金鑰又換了，要重新整理才生效
+
+/** auto＝填完自動存：不跳視窗、範圍還沒填完就先不動它 */
+function saveSettingsForm(auto) {
   const s = Store.settings();
   const newOrigin = $('sOrigin').value.trim();
   const patch = {
@@ -1137,25 +1170,29 @@ function saveSettingsForm() {
   const b = { north: $('sN').value.trim(), south: $('sS').value.trim(),
               east: $('sE').value.trim(),  west: $('sW').value.trim() };
   const filled = Object.values(b).filter(v => v !== '');
-  if (filled.length === 0) patch.bounds = null;
+  if (auto && (filled.length % 4 || (filled.length && (+b.north <= +b.south || +b.east <= +b.west)))) { /* 範圍還沒填好，保留原本的 */ }
+  else if (filled.length === 0) patch.bounds = null;
   else if (filled.length < 4) { setStatus('setStatus', '責任範圍四個欄位要嘛全填，要嘛全空', 'err'); return; }
   else if (+b.north <= +b.south) { setStatus('setStatus', '北邊界緯度要大於南邊界', 'err'); return; }
   else if (+b.east <= +b.west)   { setStatus('setStatus', '東邊界經度要大於西邊界', 'err'); return; }
   else patch.bounds = b;
 
-  const keyChanged = patch.mapKey !== s.mapKey;
-  Store.saveSettings(patch);
+  if (patch.mapKey !== s.mapKey && _mapsLoaded) KEY_CHANGED = true;
+  try { Store.saveSettings(patch); }
+  catch (e) { ErrLog.add('儲存設定', e); renderKeep(); setStatus('setStatus', '存不進這支手機，可能是空間滿了或無痕模式', 'err'); return; }
   // 起點換了，原本的順序就不成立；其他設定改了不動順序，重新排序時才套用
   if (originChanged && PLAN) { PLAN = null; Store.clearPlan(); refreshAll(); renderSegments(); planMsg(''); drawMap(); }
-  loadSettingsForm();
+  if (auto) { showOriginState(); renderKeep(); }      // 不重填表單，免得蓋掉他正在打的欄位
+  else loadSettingsForm();
 
-  if (keyChanged && _mapsLoaded) {
+  if (KEY_CHANGED) {
     setStatus('setStatus', '已儲存。地圖金鑰換了，要重新整理頁面才會生效。', 'err');
-    if (confirm('地圖金鑰已更換，需要重新整理頁面才生效。現在重新整理？')) location.reload();
+    if (!auto && confirm('地圖金鑰已更換，需要重新整理頁面才生效。現在重新整理？')) location.reload();
     return;
   }
   _mapsPromise = null;
-  setStatus('setStatus', PLAN && sortChanged ? '已儲存。今天排好的順序沒有動，按「重新排序」才會套用新設定' : '已儲存', 'ok');
+  const word = auto ? '已自動儲存' : '已儲存';
+  setStatus('setStatus', PLAN && sortChanged ? word + '。今天排好的順序沒有動，按「重新排序」才會套用新設定' : word, 'ok');
 }
 
 async function testConnections() {
