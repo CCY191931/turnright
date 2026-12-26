@@ -1,0 +1,428 @@
+/* =========================================================
+   投遞路線 — 視覺系統
+   概念：投遞單（dispatch sheet）。沒有卡片、沒有陰影、沒有圓角盒子。
+   結構由細線與對齊構成；版面唯一的重點是快門鈕。
+   色票取自郵筒：白紙、黑墨、郵筒紅。綠色只用在「已送達」。
+   ========================================================= */
+/* 門牌（v1.4.0）：藍色只給門牌、路線、進度與文字連結；按鈕與文字用墨黑 */
+@font-face{font-family:'Noto Sans TC';src:url('../fonts/noto-sans-tc-500.woff2') format('woff2');
+  font-weight:500;font-style:normal;font-display:swap;}
+@font-face{font-family:'Noto Sans TC';src:url('../fonts/noto-sans-tc-700.woff2') format('woff2');
+  font-weight:700;font-style:normal;font-display:swap;}
+@font-face{font-family:'Barlow SemiCondensed';src:url('../fonts/barlow-semicondensed-700.woff2') format('woff2');
+  font-weight:700;font-style:normal;font-display:swap;}
+
+:root{
+  --paper:#ffffff;
+  --wash:#F2F3F4;
+  --ink:#14171F;
+  --ink2:#3C434E;
+  --mute:#8A929C;
+  --rule:#DEE1E5;
+  --rule-strong:#B9BFC6;
+  --blue:#123E9C;
+  --blue-ink:#0D2F77;
+  --blue-wash:#EAEFF9;
+  --mapgrey:#E6E8EA;
+  --green:#0A7A4B;
+  --safeb:env(safe-area-inset-bottom,0px);
+  --safet:env(safe-area-inset-top,0px);
+  --gut:20px;
+  --tab:58px;
+  /* iOS 26、27 會在主畫面 App 的最上方蓋一層模糊，範圍比狀態列再低一截（約 90 點）。
+     網頁關不掉它，所以狀態列壓在頁面上時（safet 大於 0），標題往下讓開。 */
+  --veil:min(var(--safet),22px);
+  --bar:calc(var(--safet) + var(--veil) + 52px);
+  --sans:'Noto Sans TC',-apple-system,'PingFang TC','Heiti TC',sans-serif;
+  --num:'Barlow SemiCondensed','Noto Sans TC',-apple-system,sans-serif;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
+html,body{margin:0;padding:0;}
+html{height:100%;overflow:hidden;}
+body{
+  background:var(--paper); color:var(--ink);
+  font-family:var(--sans);
+  font-size:17px; line-height:1.5;
+  font-variant-numeric:tabular-nums;
+  -webkit-font-smoothing:antialiased;
+  -webkit-text-size-adjust:100%;
+  /* 整個 App 固定一個畫面高，只有中間的內容區自己捲動，
+     下排分頁才會一直看得到，不會被長長的設定頁推到最底下。 */
+  height:100vh; height:100dvh; overflow:hidden; display:flex; flex-direction:column;
+}
+main{flex:1; min-height:0; margin-top:var(--bar); display:flex; flex-direction:column;}
+input,textarea,select,button{font:inherit;font-variant-numeric:tabular-nums;color:inherit;}
+
+/* ---------- 頁首：不用色塊，只有標題與一條細線 ---------- */
+#topbar{
+  /* 固定在最上面、滿版、不透明：從主畫面重新加入的新版 App，iOS 就不會再蓋模糊 */
+  position:fixed; top:0; left:0; right:0; z-index:30; background-color:#fff;
+  height:var(--bar); padding:calc(var(--safet) + var(--veil)) var(--gut) 0;
+  border-bottom:1px solid var(--rule);
+  display:flex; align-items:center; gap:10px;
+}
+#topTitle{font-size:18px;font-weight:600;letter-spacing:-.01em;}
+#topSub{font-size:13px;color:var(--mute);}
+
+.view{display:none;}
+.view.active{display:block; flex:1; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch;}
+/* 送件頁不捲動：下一站固定在上面，地圖撐滿剩下的空間 */
+#v-route.active{display:flex; flex-direction:column; overflow:hidden;}
+#stage{position:relative; flex:1; min-height:0;}
+.pad{padding:22px var(--gut);}
+
+/* ---------- 拍照頁 ---------- */
+.shootwrap{padding:34px var(--gut) 0;text-align:center;}
+.recent{margin:0 calc(-1 * var(--gut));text-align:left;}   /* 列表自己有左右留白，不要再縮一次 */
+.counter{margin-bottom:34px;}
+.counter .big{
+  font-size:68px; line-height:1; font-weight:200;
+  letter-spacing:-.045em; display:block;
+}
+.counter .cap{
+  display:block; margin-top:9px; font-size:14px; color:var(--mute);
+}
+.counter .cap b{color:var(--ink2);font-weight:600;}
+
+/* 快門鈕 — 整個版面唯一的重點 */
+.shootbtn{
+  display:inline-flex; align-items:center; justify-content:center;
+  width:124px; height:124px; border-radius:50%;
+  border:3px solid var(--ink); background:var(--paper);
+  cursor:pointer; user-select:none; padding:0;
+}
+.shootbtn i{
+  display:block; width:100px; height:100px; border-radius:50%;
+  background:var(--blue); transition:transform .12s ease;
+}
+.shootbtn:active i{transform:scale(.87);}
+.shootbtn:focus-visible{outline:3px solid var(--blue);outline-offset:4px;}
+.shootlabel{margin-top:16px;font-size:15px;color:var(--ink2);}
+
+.linkbtn{
+  display:inline-block; margin-top:26px; padding:10px 4px;
+  background:none; border:none; color:var(--ink2);
+  text-decoration:underline; text-underline-offset:4px; cursor:pointer;
+}
+
+.status{font-size:14px;color:var(--mute);line-height:1.5;}
+.status:not(:empty){margin-top:14px;}
+.status.err{color:var(--blue-ink);}
+.status.ok{color:var(--green);}
+
+/* ---------- 確認卡（唯一允許的面） ---------- */
+.card{
+  text-align:left; margin:24px calc(var(--gut) * -1) 0;
+  padding:20px var(--gut) 24px; background:var(--wash);
+  border-top:1px solid var(--rule); border-bottom:1px solid var(--rule);
+}
+.cardhd{font-size:13px;font-weight:600;color:var(--ink2);margin-bottom:12px;}
+.fl{display:block;font-size:13px;color:var(--mute);margin:14px 0 5px;}
+.fl:first-of-type{margin-top:0;}
+
+input[type=text],input[type=search],textarea,select{
+  width:100%; padding:12px 13px; background:var(--paper);
+  border:1px solid var(--rule-strong); border-radius:3px;
+  font-size:17px;
+}
+textarea{resize:vertical;line-height:1.5;}
+input:focus,textarea:focus,select:focus{outline:none;border-color:var(--ink);}
+select{appearance:none;background-image:none;padding-right:13px;}
+.two{display:flex;gap:12px;}
+.two>div{flex:1;min-width:0;}
+.two+.two{margin-top:14px;}
+.chk{display:flex;align-items:center;gap:9px;margin-top:14px;font-size:15px;}
+.chk input{width:auto;}
+
+/* ---------- 按鈕 ---------- */
+.btnrow{display:flex;gap:10px;margin-top:20px;flex-wrap:wrap;}
+button.primary,button.ghost{
+  padding:14px 20px; border-radius:3px; font-size:16px; cursor:pointer;
+}
+button.primary{background:var(--blue);border:1px solid var(--blue);color:#fff;font-weight:600;flex:1;}
+button.primary:active{background:var(--blue-ink);}
+button.ghost{background:var(--paper);border:1px solid var(--rule-strong);color:var(--ink2);}
+button.small{padding:9px 13px;font-size:14px;}
+button.wide{width:100%;flex:none;}
+button:disabled{opacity:.4;}
+button.danger.ghost{border-color:var(--rule-strong);color:var(--blue-ink);}
+
+.warn{
+  background:var(--blue-wash); border-left:2px solid var(--blue);
+  padding:10px 13px; font-size:14px; color:var(--blue-ink); margin-top:14px;
+}
+.hint{font-size:14px;color:var(--mute);margin:6px 0 10px;line-height:1.5;}
+.hintline{font-size:13px;color:var(--mute);min-height:18px;margin-top:6px;}
+
+/* ---------- 投遞單列 ---------- */
+.sheethd{
+  display:flex; align-items:baseline; justify-content:space-between;
+  padding:22px var(--gut) 9px; border-bottom:1px solid var(--ink);
+}
+.sheethd .t{font-size:13px;font-weight:600;}
+.sheethd .d{font-size:13px;color:var(--mute);}
+
+.row{
+  display:flex; align-items:flex-start; gap:14px;
+  padding:14px var(--gut); border-bottom:1px solid var(--rule);
+}
+.row .seq{
+  flex:none; width:34px; text-align:right;
+  font-size:26px; font-weight:200; line-height:1.15;
+  color:var(--mute); letter-spacing:-.04em;
+}
+.row .seq.s{font-size:15px;line-height:1.9;}
+.row .body{flex:1;min-width:0;padding-top:1px;}
+.row .addr{font-size:19px;line-height:1.38;letter-spacing:-.012em;word-break:break-all;}
+.row .meta{font-size:13px;color:var(--mute);margin-top:4px;}
+.row .meta a{color:var(--ink2);}
+.row .meta .sep{padding:0 7px;color:var(--rule-strong);}
+.row .meta button.mini{
+  background:none;border:none;padding:0;font-size:13px;color:var(--mute);
+  text-decoration:underline;text-underline-offset:3px;cursor:pointer;
+}
+.row .oob{font-size:13px;color:var(--blue-ink);margin-top:4px;}
+.row .acts{flex:none;align-self:center;}
+.row .tick{
+  width:38px;height:38px;border-radius:50%;padding:0;
+  background:none;border:1.5px solid var(--rule-strong);color:transparent;
+  cursor:pointer;position:relative;
+}
+.row .tick::after{
+  content:""; position:absolute; left:12px; top:10px;
+  width:10px; height:16px; border:solid var(--rule-strong);
+  border-width:0 1.8px 1.8px 0; transform:rotate(42deg);
+}
+.row.done{color:var(--mute);}
+.row.done .addr{text-decoration:line-through;text-decoration-color:var(--rule-strong);}
+.row.done .seq{color:var(--rule-strong);}
+.row.done .tick{border-color:var(--green);background:var(--green);}
+.row.done .tick::after{border-color:#fff;}
+
+.empty{text-align:center;color:var(--mute);padding:64px var(--gut);font-size:15px;line-height:1.6;}
+
+.listtools{display:flex;gap:10px;padding:16px var(--gut) 14px;align-items:center;}
+.listtools input{flex:1;}
+
+/* ---------- 路線 ---------- */
+#map{position:absolute; inset:0; height:auto; background:var(--wash);}
+#map:empty::after{
+  content:"排完順序後，這裡會畫出今天的路線";
+  display:flex;align-items:center;justify-content:center;height:100%;
+  color:var(--mute);font-size:14px;
+}
+.totals{display:flex;padding:18px var(--gut);gap:26px;border-bottom:1px solid var(--ink);}
+.totals div{line-height:1.25;}
+.totals b{display:block;font-size:27px;font-weight:200;letter-spacing:-.04em;}
+.totals span{font-size:13px;color:var(--mute);}
+.seghd{
+  display:flex;align-items:center;justify-content:space-between;gap:14px;
+  padding:20px var(--gut) 12px;border-bottom:1px solid var(--rule-strong);
+}
+.seghd .t{font-size:15px;font-weight:600;}
+.seghd .d{font-size:13px;color:var(--mute);margin-top:1px;}
+.seghd button{
+  flex:none;background:var(--blue);border:none;color:#fff;
+  padding:11px 16px;border-radius:3px;font-size:14px;font-weight:600;cursor:pointer;
+}
+.seghd button:active{background:var(--blue-ink);}
+
+/* ---------- 底部分頁 ---------- */
+#tabbar{
+  flex:0 0 auto;z-index:30;
+  display:flex;background:var(--paper);border-top:1px solid var(--rule);
+  padding-bottom:var(--safeb);
+}
+#tabbar button{
+  flex:1;height:var(--tab);background:none;border:none;cursor:pointer;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+  font-size:11px;color:var(--mute);
+}
+#tabbar svg{width:23px;height:23px;fill:none;stroke:currentColor;
+  stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;}
+#tabbar button.on{color:var(--blue);}
+#tabbar button.on svg{stroke-width:2;}
+
+.errrow{display:flex;gap:12px;padding:9px 0;border-bottom:1px solid var(--rule);font-size:13px;line-height:1.5;}
+.errrow .et{flex:none;color:var(--mute);font-variant-numeric:tabular-nums;}
+.errrow .em{min-width:0;overflow-wrap:anywhere;}
+.ver{margin-top:40px;font-size:12px;color:var(--mute);}
+
+@media (prefers-reduced-motion:reduce){
+  *{animation:none !important;transition:none !important;}
+}
+
+/* ---------- 設定頁的段落標題：細線分隔，不用卡片 ---------- */
+.sechd{
+  font-size:13px; font-weight:600; color:var(--ink2);
+  padding-bottom:9px; border-bottom:1px solid var(--ink); margin-bottom:16px;
+}
+.sechd.mt{margin-top:40px;}
+
+.roadwarn{
+  padding:10px var(--gut); font-size:13px; color:var(--blue-ink);
+  background:var(--blue-wash); border-bottom:1px solid var(--rule);
+}
+
+/* 排完順序後，規劃鈕縮成次要按鈕，把版面讓給地圖 */
+#planPad.replan{padding:12px var(--gut);display:flex;align-items:center;gap:14px;}
+#planPad.replan .primary{
+  background:var(--paper); border-color:var(--rule-strong); color:var(--ink2);
+  font-weight:400; font-size:14px; padding:10px 14px; width:auto;
+}
+
+/* ===== 從原型搬過來的互動元件 ===== */
+.shootsub{margin-top:4px;font-size:14px;color:var(--mute);}
+.shootlabel{margin-top:17px;font-size:17px;font-weight:600;color:var(--ink);}
+.shootalt{display:flex;gap:10px;margin-top:26px;}
+.shootalt button{flex:1;min-width:0;padding:14px 8px;}
+.cpic{display:block;width:100%;max-height:240px;object-fit:contain;background:var(--rule);margin-bottom:12px;}
+.cpic[hidden]{display:none;}
+
+/* 連拍時的浮動提示 */
+.toast{
+  position:fixed; left:var(--gut); right:var(--gut);
+  bottom:calc(var(--tab) + var(--safeb) + 14px); z-index:50;
+  background:var(--ink); color:#fff; border-radius:6px; padding:13px 15px;
+  font-size:15px; display:flex; align-items:center; gap:12px;
+}
+.toast .tx{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.toast button{background:none;border:none;color:#fff;text-decoration:underline;
+  font-size:14px;cursor:pointer;flex:none;padding:0;}
+
+/* 路段層級的手動調整 */
+.ghint{padding:13px var(--gut);font-size:13px;color:var(--mute);
+  background:var(--wash);border-bottom:1px solid var(--rule);line-height:1.5;}
+.grp{border-bottom:1px solid var(--ink);}
+.grp.gdone{opacity:.45;}
+.ghd{display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:16px var(--gut) 13px;border-bottom:1px solid var(--rule-strong);}
+.ghd .gname{font-size:17px;font-weight:600;letter-spacing:-.01em;}
+.ghd .gsub{font-size:13px;color:var(--mute);margin-top:1px;}
+.gacts{flex:none;display:flex;align-items:center;gap:7px;}
+.gmv{width:42px;height:42px;border:1px solid var(--rule-strong);background:var(--paper);
+  border-radius:4px;font-size:19px;color:var(--ink2);cursor:pointer;padding:0;line-height:1;}
+.gmv:disabled{opacity:.3;}
+.gnav{background:var(--paper);border:1px solid var(--rule-strong);color:var(--ink2);
+  padding:0 14px;height:42px;display:flex;align-items:center;border-radius:4px;
+  font-size:14px;text-decoration:none;}
+
+.gacts .gnav{display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.15;}
+.gacts .gnav small{font-size:10px;font-weight:400;color:var(--mute);margin-top:1px;white-space:nowrap;}
+
+/* =========================================================
+ * 送件主畫面：動線（v1.9.0）
+ * ======================================================= */
+/* 頁首：還有幾站幾件，右邊調整順序 */
+#rtSum,#adjBtn{display:none;}
+.routing #topTitle,.routing #topSub{display:none;}
+.routing #topbar{justify-content:space-between;}
+.routing #rtSum{display:flex;align-items:baseline;gap:11px;font-size:15px;color:var(--ink2);white-space:nowrap;min-width:0;}
+#rtSum b{font-family:var(--num);font-weight:700;font-size:26px;line-height:1.25;color:var(--ink);}
+#rtSum .t{font-size:18px;font-weight:700;color:var(--ink);line-height:1.8;}
+.routing #adjBtn:not([hidden]){display:block;flex:none;background:none;border:none;padding:8px 0 8px 8px;
+  font-size:15px;font-weight:700;color:var(--blue);cursor:pointer;}
+@media (max-width:359px){#rtSum>span:nth-of-type(3){display:none;}}
+
+/* 看全程：放左上，不碰下方的 Google 標誌 */
+#mapAll{position:absolute;left:10px;top:10px;z-index:5;height:36px;padding:0 13px;
+  background:var(--paper);border:1.5px solid var(--ink);border-radius:9px;
+  font-size:14px;font-weight:700;color:var(--ink);cursor:pointer;}
+#mapAll[hidden]{display:none;}
+
+/* 站點清單：號碼串在一條線上，跟地圖同一組 */
+#stopList{flex:1 1 0;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;
+  border-top:1px solid var(--rule);}
+#stopList:empty{display:none;}
+#stopList em{font-family:var(--num);font-style:normal;font-size:1.08em;}
+.rd{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:0 12px;
+  padding:7px var(--gut) 5px;}
+.rd .rn{flex:1;min-width:0;font-size:17px;font-weight:700;color:var(--blue);overflow-wrap:anywhere;}
+.rd .rc{flex:none;font-size:14px;color:var(--ink2);}
+.rd .rc b{font-family:var(--num);font-size:16px;}
+.rd .rw{flex:1 0 100%;font-size:13px;color:var(--ink2);}
+.st{position:relative;display:flex;align-items:center;width:100%;min-height:46px;padding:0 var(--gut);
+  background:none;border:none;text-align:left;cursor:pointer;}
+.st::before{content:'';position:absolute;left:calc(var(--gut) + 18px);top:0;bottom:0;width:4px;background:var(--blue);}
+.st.end::before{bottom:50%;}
+.st::after{content:'';position:absolute;left:calc(var(--gut) + 54px);right:0;bottom:0;height:1px;background:var(--rule);}
+.sn{position:relative;flex:none;width:40px;height:30px;line-height:23px;text-align:center;
+  background:var(--paper);color:var(--blue);border:2px solid var(--blue);border-radius:7px;
+  box-shadow:0 0 0 3px var(--paper);font-family:var(--num);font-weight:700;font-size:19px;}
+.sa{flex:1;min-width:0;margin-left:14px;font-size:16px;font-weight:700;color:var(--ink);line-height:1.2;}
+.sa>b{font-family:var(--num);font-size:27px;margin-right:4px;}
+.sa small{font-size:17px;font-weight:500;color:var(--ink2);margin-left:13px;}
+.sa.raw{font-size:15px;overflow-wrap:anywhere;padding:6px 0;}
+.sc{flex:none;margin-left:10px;font-size:14px;color:var(--ink2);}
+.sc b{font-family:var(--num);font-size:22px;color:var(--ink);}
+/* 下一站：藍底白框，延續門牌的樣子 */
+.st.now{min-height:64px;background:var(--blue);}
+.st.now::before{display:none;}
+.st.now::after{left:5px;right:5px;top:5px;bottom:5px;height:auto;background:none;
+  border:1.5px solid rgba(255,255,255,.92);border-radius:7px;}
+.st.now .sn{height:32px;line-height:28px;border-color:#fff;box-shadow:none;font-size:23px;}
+.st.now .sa,.st.now .sa small,.st.now .sc,.st.now .sc b{color:#fff;}
+.st.now .sa{font-size:19px;}
+.st.now .sa.raw{font-size:16px;}
+.st.now .sa>b{font-size:35px;}
+.st.now .sa small{font-size:20px;font-weight:700;}
+.st.now .sc{font-size:16px;font-weight:700;}
+.st.now .sc b{font-size:29px;}
+
+/* 最下面一排：已送達最大 */
+.act{flex:0 0 auto;display:flex;gap:8px;padding:11px 14px 12px;background:var(--paper);
+  border-top:1px solid var(--rule-strong);}
+.act .obtn{flex:1 1 0;height:56px;border:1.5px solid var(--ink);border-radius:12px;padding:0;
+  background:var(--paper);color:var(--ink);font-size:17px;font-weight:700;white-space:nowrap;
+  display:flex;align-items:center;justify-content:center;text-decoration:none;cursor:pointer;}
+.act .doneBtn{flex:2.35 1 0;height:56px;border:none;border-radius:12px;padding:0;background:var(--ink);color:#fff;
+  font-size:25px;font-weight:700;white-space:nowrap;
+  display:flex;align-items:center;justify-content:center;gap:9px;cursor:pointer;}
+.act .doneBtn svg{width:25px;height:25px;}
+.act.fin{flex-direction:column;}
+.act.fin .doneBtn{flex:none;}
+.fintx{text-align:center;font-size:20px;font-weight:700;padding:12px 0;}
+.fintx b{font-family:var(--num);font-size:26px;}
+/* 復原的提示放在按鈕上面，不要蓋住「已送達」 */
+.routing .toast{bottom:calc(var(--tab) + var(--safeb) + 90px);}
+
+/* 地圖上的號碼 */
+.mk-plate{height:28px;line-height:23px;min-width:28px;padding:0 6px;text-align:center;white-space:nowrap;
+  background:#fff;color:var(--blue);border:2px solid var(--blue);border-radius:7px;
+  box-shadow:0 0 0 2px #fff;font-family:var(--num);font-weight:700;font-size:17px;}
+.mk-plate.now{height:36px;line-height:32px;min-width:42px;font-size:23px;background:var(--blue);color:#fff;
+  border-color:#fff;box-shadow:0 0 0 2px var(--blue);}
+.mk-plate.hit{background:var(--ink);color:#fff;border-color:var(--ink);}
+.mk-sm{width:10px;height:10px;border-radius:50%;background:var(--blue);border:2px solid #fff;}
+.mk-sm.done{background:var(--mute);}
+
+/* Google 地圖上的 HTML 標記 */
+#map{background:var(--mapgrey);}
+.mk{position:absolute;transform:translate(-50%,-50%);will-change:transform;}
+.mk.z0{z-index:1;} .mk.z1{z-index:2;} .mk.z2{z-index:3;} .mk.z3{z-index:4;}
+.mk-dep{background:var(--ink);color:#fff;border:2px solid #fff;border-radius:7px;
+  width:30px;height:28px;line-height:23px;text-align:center;font-size:14px;font-weight:700;}
+.mapoff{height:100%;display:flex;align-items:center;justify-content:center;
+  color:var(--mute);font-size:15px;background:var(--mapgrey);text-align:center;padding:0 24px;}
+
+/* ---------------------------------------------------------
+ * v1.6.0：排序提醒、放回路段抽屜
+ * ------------------------------------------------------- */
+.plannote{flex:0 0 auto;font-size:14px;line-height:1.45;color:var(--ink2);}
+.plannote:not(:empty){padding:8px var(--gut);border-bottom:1px solid var(--rule);}
+.plannote.err{color:var(--blue-ink);background:var(--blue-wash);}
+.plannote .mini{background:none;border:none;padding:4px 0 4px 10px;font-size:14px;font-weight:700;
+  color:var(--blue-ink);text-decoration:underline;text-underline-offset:3px;cursor:pointer;}
+.fixBtn{margin-top:10px;}
+.ghd .gway{font-size:13px;color:var(--blue-ink);margin-top:2px;}
+.ghd>div:first-child{min-width:0;}
+.ghd .gname{overflow-wrap:anywhere;}
+/* 抽屜打開＝在調整順序：地圖縮小，清單和按鈕先收起來 */
+#segSheet{display:flex;flex-direction:column;background:var(--paper);border-top:1px solid var(--rule);
+  flex:1 1 0;min-height:0;}
+#segSheet.closed{display:none;}
+#segSheet:not(.closed) ~ #stopList,#segSheet:not(.closed) ~ #nextCard{display:none;}
+#v-route:has(#segSheet:not(.closed)) #stage{flex:0 0 30%;}
+#segments{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;}
+#segments .ghint{display:flex;align-items:center;gap:13px;}
+#segments .ghint button{flex:none;font-weight:700;color:var(--ink);}
