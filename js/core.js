@@ -2,7 +2,7 @@
  * core.js — 設定儲存、台灣地址解析、排序演算法
  * ======================================================= */
 
-const APP_VERSION = '1.8.0';
+const APP_VERSION = '1.9.0';
 
 /* 條款上限：lat/lng 暫存不得超過 30 個連續日曆天 */
 const GEO_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -19,8 +19,7 @@ const DEFAULTS = {
   mode: 'TWO_WHEELER',
   avoidHw: true,
   strategy: 'hybrid',
-  side: 'asc',
-  foldNext: false
+  side: 'asc'
 };
 
 /* 設定的備份，放在瀏覽器的另一個儲存空間（IndexedDB），一樣只在這支手機裡。

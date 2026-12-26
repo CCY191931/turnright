@@ -71,12 +71,13 @@ function bind() {
   $('testSet').onclick = testConnections;
   $('errCopy').onclick = copyErrs;
   $('errClear').onclick = () => { ErrLog.clear(); renderErrs(); setStatus('errStatus', '已清除', 'ok'); };
-  $('segHandle').onclick = () => {
-    const open = $('segSheet').classList.contains('closed');
-    $('segSheet').classList.toggle('closed', !open);
-    fitMap();
-    if (!open) refitPlate();
+  $('adjBtn').onclick = () => {
+    $('segSheet').classList.toggle('closed');
+    syncRouting(); fitMap();
+    const g = document.querySelector('#segments .grp:not(.gdone)');     // 打開就停在現在這條路
+    if (g && g.scrollIntoView) g.scrollIntoView({ block: 'start' });
   };
+  $('mapAll').onclick = () => { MAPALL = !MAPALL; syncRouting(); drawMap(); };
   $('boundHere').onclick = boundsFromHere;
   $('boundClear').onclick = () => { $('sN').value = $('sS').value = $('sE').value = $('sW').value = ''; };
 }
@@ -87,9 +88,9 @@ function switchView(v) {
   document.querySelectorAll('#tabbar button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
   $('topTitle').textContent = { shoot: '今日投遞', list: '投遞清單', route: '送件', set: '設定' }[v];
   $('v-' + v).scrollTop = 0;
+  syncRouting();
   if (v === 'set') renderUsage();
   if (v === 'route') {
-    refitPlate();
     if (MAPDIRTY) drawMap();       // 不在這一頁時先不畫，回來才補
     if (PLAN && !PLAN.roads && !PLAN.roadError) refreshRoads();
   }
@@ -376,8 +377,8 @@ function renderList() {
     el.innerHTML = '<div class="empty">' + (q ? '沒有符合的地址或收件人。' : '還沒有包裹。<br>回拍照頁按下快門就會出現在這裡。') + '</div>';
     return;
   }
-  const pos = PLAN ? new Map(PLAN.ordered.map((s, i) => [s.id, i + 1])) : null;
-  el.innerHTML = a.map(s => rowHtml(s, pos ? pos.get(s.id) : null)).join('');
+  const no = stopNos();
+  el.innerHTML = a.map(s => rowHtml(s, no.get(s.id))).join('');
   wireRows(el);
 }
 
@@ -389,7 +390,7 @@ function rowHtml(s, seq) {
   bits.push('<button class="mini" data-a="del">刪除</button>');
   const sep = '<span class="sep">|</span>';
   return '<div class="row' + (s.done ? ' done' : '') + '" data-id="' + s.id + '">'
-    + '<div class="seq' + (seq ? '' : ' s') + '">' + (seq || '—') + '</div>'
+    + '<div class="seq' + (seq ? '' : ' s') + '">' + (s.done ? '' : seq || '—') + '</div>'
     + '<div class="body">'
       + '<div class="addr">' + esc(s.address) + '</div>'
       + '<div class="meta">' + bits.join(sep) + '</div>'
@@ -413,7 +414,7 @@ function wireRows(root) {
         if (b.dataset.a === 'tick') {
           s.done = !s.done; Store.saveStops();
           insertIntoPlan(s);                 // 取消已送達、而它不在路線裡時，要接回來
-          refreshAll(); renderSegments();
+          refreshAll(); renderSegments(); drawMap();
         }
         if (b.dataset.a === 'del')  { removeFromPlan(id); Store.removeStop(id); refreshAll(); planChanged(); }
         if (b.dataset.a === 'edit') await editStop(s);
@@ -638,13 +639,13 @@ async function fetchRoads(origin, ordered) {
 function renderSegments() {
   const el = $('segments');
   $('planPad').style.display = PLAN ? 'none' : '';
-  $('segSheet').style.display = PLAN ? '' : 'none';
-  if (!PLAN) { $('segSheet').classList.add('closed'); el.innerHTML = ''; return; }
+  if (!PLAN || PLAN.ordered.every(s => s.done)) $('segSheet').classList.add('closed');
+  syncRouting();
+  if (!PLAN) { el.innerHTML = ''; return; }
 
   const left = PLAN.ordered.filter(s => !s.done);
   if (!left.length) {
-    el.innerHTML = '<div class="empty">今天的都送完了。</div>';
-    $('segHandleTx').textContent = '今天的都送完了';
+    el.innerHTML = '';
     return;
   }
 
@@ -659,24 +660,13 @@ function renderSegments() {
 
   const rd = PLAN.roads;
   const st = Store.settings();
-  // 抽屜收著時，把手要先講裡面是什麼，才知道要不要拉開
-  $('segHandleTx').textContent =
-    order.length + ' 條路　' + left.length + ' 件待送'
-    + (rd ? '　' + rd.km.toFixed(1) + ' 公里' : '');
+  let h = '<div class="ghint"><button class="ghost small" id="replanBtn">重新排序</button>'
+    + '<span>' + order.length + ' 條路，' + (rd ? '全程 ' + rd.km.toFixed(1) + ' 公里、行車 ' + Math.round(rd.min) + ' 分鐘'
+                                                : '直線共 ' + straightKm(PLAN).toFixed(1) + ' 公里')
+    + '。按 ↑↓ 調整哪條路先走，調過的順序會記住。</span></div>'
+    + (PLAN.roadError ? '<div class="roadwarn">地圖上畫的是順序示意直線。' + esc(PLAN.roadError) + '</div>' : '');
 
-  let h = '<button class="ghost small" id="replanBtn">重新排序</button>'
-    + '<div class="totals">'
-    + '<div><b>' + left.length + '</b><span>待送件數</span></div>'
-    + (rd
-        ? '<div><b>' + rd.km.toFixed(1) + '</b><span>實際公里</span></div>'
-          + '<div><b>' + Math.round(rd.min) + '</b><span>行車分鐘</span></div>'
-        : '<div><b>' + straightKm(PLAN).toFixed(1) + '</b><span>直線公里</span></div>')
-    + '<div><b>' + order.length + '</b><span>條路</span></div>'
-    + '</div>'
-    + (PLAN.roadError ? '<div class="roadwarn">地圖上畫的是順序示意直線。' + esc(PLAN.roadError) + '</div>' : '')
-    + '<div class="ghint">按 ↑↓ 可以調整哪條路先走，調過的順序會記住。</div>';
-
-  let n = 0;
+  const no = stopNos();
   order.forEach((g, gi) => {
     const undone = g.items.filter(x => !x.done).length;
     const from = gi === 0 ? PLAN.origin : order[gi - 1].items[order[gi - 1].items.length - 1];
@@ -694,7 +684,7 @@ function renderSegments() {
             + '導航<small>整條路 ' + navCapacity(g.items.length) + ' 站'
             + (g.items.length > 10 ? '（共 ' + g.items.length + '）' : '') + '</small></a>'
         + '</div></div>';
-    g.items.forEach(s => { n++; h += rowHtml(s, n); });
+    g.items.forEach(s => { h += rowHtml(s, no.get(s.id)); });
     h += '</div>';
   });
 
@@ -726,74 +716,125 @@ function wayText(g) {
   return (Store.settings().side === 'asc' && a > b) ? '從大號走到小號' : '';
 }
 
-/**
- * 送件模式 —— 他在路上九成時間看的是這一張。
- * 只有一件事：下一站在哪、怎麼去、送完按一下。
+/* ---------------------------------------------------------
+ * 送件主畫面：看整段動線
+ * 地圖上標 1、2、3，下面的清單用同一組號碼。
+ * 1 永遠是下一站，送完一站，後面的就往前遞補。
  * ------------------------------------------------------- */
+
+/** 還沒送的站，照順序。同一戶的好幾件算同一站，一起送、一起跳過 */
+function doorsLeft() {
+  const m = new Map();
+  if (PLAN) PLAN.ordered.forEach(s => {
+    if (s.done) return;
+    const k = doorKey(s);
+    if (m.has(k)) m.get(k).items.push(s);
+    else m.set(k, { n: m.size + 1, key: k, s: s, items: [s] });
+  });
+  return [...m.values()];
+}
+
+/** 每一件是第幾站，清單、抽屜、地圖都用這一份 */
+function stopNos() {
+  const m = new Map();
+  doorsLeft().forEach(x => x.items.forEach(s => m.set(s.id, x.n)));
+  return m;
+}
+
+/** 頁首換成還有幾站幾件；抽屜開著時，右邊的按鈕變成「完成」 */
+function syncRouting() {
+  const on = !!PLAN && $('v-route').classList.contains('active');
+  document.body.classList.toggle('routing', on);
+  if (!on) return;
+  const d = doorsLeft();
+  const n = (v, unit) => '<span><b>' + v + '</b> ' + unit + '</span>';
+  $('rtSum').innerHTML = !d.length ? '<span class="t">送件</span>'
+    : '還有' + n(d.length, '站') + n(d.reduce((a, x) => a + x.items.length, 0), '件')
+      + (PLAN.roads ? n(splitRoads().km.toFixed(1), '公里') : '');
+  $('adjBtn').hidden = !d.length;
+  $('adjBtn').textContent = $('segSheet').classList.contains('closed') ? '調整順序' : '完成';
+  $('mapAll').hidden = d.length <= MAP_NEAR;
+  $('mapAll').textContent = MAPALL ? '看接下來 ' + MAP_NEAR + ' 站' : '看全程';
+}
+
+let STOPS_TOP = '';            // 清單的第一站是誰，換人了才捲回最上面
+
+function renderStops() {
+  const el = $('stopList'), d = doorsLeft();
+  if (!d.length) { el.innerHTML = ''; STOPS_TOP = ''; return; }
+
+  // 連在一起的同一條路放在同一個標題下
+  const groups = [];
+  d.forEach(x => {
+    const k = x.s.parsed.groupKey, last = groups[groups.length - 1];
+    if (last && last.key === k) last.doors.push(x);
+    else groups.push({ key: k, label: x.s.parsed.groupLabel || '地址待確認', doors: [x] });
+  });
+
+  const keep = STOPS_TOP === d[0].key ? el.scrollTop : 0;
+  STOPS_TOP = d[0].key;
+  el.innerHTML = groups.map(g => {
+    const way = wayText({ key: g.key, items: g.doors.map(x => x.s) });
+    return '<div class="rd"><span class="rn">' + plateNum(g.label) + '</span>'
+      + '<span class="rc"><b>' + g.doors.length + '</b> 站</span>'
+      + (way ? '<span class="rw">' + way + '</span>' : '') + '</div>'
+      + g.doors.map(x => stopRow(x, d.length)).join('');
+  }).join('');
+  el.scrollTop = keep;
+  el.querySelectorAll('.st').forEach(b => { b.onclick = () => focusStop(+b.dataset.n); });
+}
+
+function stopRow(x, total) {
+  const p = x.s.parsed || {};
+  const fl = p.floor ? p.floor + ' 樓' + (p.floorSub ? '之 ' + p.floorSub : '') : '';
+  return '<button type="button" class="st' + (x.n === 1 ? ' now' : '') + (x.n === total ? ' end' : '') + '" data-n="' + x.n + '">'
+    + '<span class="sn">' + x.n + '</span>'
+    + (p.ok
+        ? '<span class="sa"><b>' + p.no + '</b>' + plateNum((p.sub ? '之 ' + p.sub + ' ' : '') + '號')
+          + (fl ? '<small>' + plateNum(fl) + '</small>' : '') + '</span>'
+        : '<span class="sa raw">' + plateNum(x.s.address) + '</span>')
+    + '<span class="sc"><b>' + x.items.length + '</b> 件</span></button>';
+}
+
+/** 點清單裡的一站：地圖移過去，把那個號碼標出來 */
+let FOCUS = 0, FOCUS_T = null;
+function focusStop(n) {
+  const x = doorsLeft()[n - 1];
+  if (!x || !MAP || !PINS) return;
+  FOCUS = n;
+  MAP.panTo({ lat: x.s.lat, lng: x.s.lng });
+  if (MAP.getZoom() < 16) MAP.setZoom(16);
+  PINS.draw();
+  clearTimeout(FOCUS_T);
+  FOCUS_T = setTimeout(() => { FOCUS = 0; if (PINS) PINS.draw(); }, 5000);
+}
+
+/** 最下面一排：下一站怎麼去、送完按一下 */
 function renderNext() {
+  renderStops();
+  syncRouting();
   const el = $('nextCard');
   if (!PLAN) { el.innerHTML = ''; el.className = ''; return; }
 
-  const left = PLAN.ordered.filter(s => !s.done);
+  const left = doorsLeft();
   if (!left.length) {
     const out = unplaced().length;
-    el.className = 'nx allDone';
-    el.innerHTML = '<div class="plate"><div class="pin"><div class="ptop">'
-      + (out ? '還有 <em>' + out + '</em> 件沒排進路線' : '今天的都送完了') + '</div></div></div>'
-      + (out ? '<button class="doneBtn fixBtn" id="nFix">去改地址</button>' : '');
+    el.className = 'act fin';
+    el.innerHTML = '<div class="fintx">' + (out ? '還有 <b>' + out + '</b> 件沒排進路線' : '今天的都送完了') + '</div>'
+      + (out ? '<button class="doneBtn" id="nFix">去改地址</button>' : '');
     if (out) $('nFix').onclick = goFixAddr;
-    fitPlate(el);
     return;
   }
 
-  const s = left[0];
-  const p = s.parsed || {};
-  // 同一戶的好幾件算同一站，一起送、一起跳過
-  const door = left.filter(x => doorKey(x) === doorKey(s));
-  const total = new Set(PLAN.ordered.map(doorKey)).size;
-  const doorsLeft = new Set(left.map(doorKey)).size;
-  const idx = total - doorsLeft + 1;
-
-  // 上一個送達的點在哪條路？不同條路（或今天第一站）才需要加重導航。
-  const doneList = PLAN.ordered.filter(x => x.done);
-  const prev = doneList.length ? doneList[doneList.length - 1] : null;
-  const newRoad = !prev || prev.parsed.groupKey !== p.groupKey;
-  const st = Store.settings();
-
-  const ticks = [];
-  for (let i = 0; i < total; i++) {
-    ticks.push('<i class="' + (i === idx - 1 ? 'c' : (i < idx - 1 ? 'd' : '')) + '"></i>');
-  }
-
-  el.className = 'nx' + (newRoad ? ' newRoad' : '') + (st.foldNext ? ' fold-in' : '');
+  const s = left[0].s, door = left[0].items, p = s.parsed || {};
+  el.className = 'act';
   el.innerHTML =
-      '<div class="prog">' + ticks.join('') + '</div>'
-    + '<div class="progline"><span>第 <b>' + idx + '</b> 站</span>'
-      + '<span class="r">還有 <b>' + (doorsLeft - 1) + '</b> 站'
-        + '<button class="fold" id="nFold" type="button" aria-label="收合或展開下一站">'
-        + '<i></i></button></span></div>'
-    + plateHtml(s, p)
-    + '<div class="nact">'
-      + '<button class="obtn" id="nSkip">未送達</button>'
-      + '<a class="obtn' + (newRoad ? '' : ' dim') + '" id="nGo" href="'
-        + navToUrl(s, st.mode) + '" target="_blank" rel="noopener">'
-        + '<span><span class="tri">\u25B2</span>導航</span><small>只到這一站</small></a>'
-      + '<span class="ncnt"><b>' + door.length + '</b> 件</span>'
-    + '</div>'
+      '<button class="obtn" id="nSkip">未送達</button>'
+    + '<a class="obtn" id="nGo" href="' + navToUrl(s, Store.settings().mode) + '" target="_blank" rel="noopener">導航</a>'
     + '<button class="doneBtn" id="nDone">'
       + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4"'
       + ' stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5.5 5.5L20 6"/></svg>'
       + '已送達</button>';
-
-  fitPlate(el);
-
-  $('nFold').onclick = () => {
-    const fold = !Store.settings().foldNext;
-    Store.saveSettings({ foldNext: fold });
-    el.classList.toggle('fold-in', fold);
-    fitPlate(el);
-    fitMap();
-  };
 
   $('nDone').onclick = () => {
     const mark = v => {
@@ -830,71 +871,6 @@ function doorKey(s) {
   return p.ok ? [p.groupKey, p.no, p.sub || 0, p.floor || 0, p.floorSub || 0].join('|') : 'addr|' + s.address;
 }
 
-function plateHtml(s, p) {
-  // 地址沒解析出門牌號時，整張門牌只放原始地址，不要硬湊出一個號碼
-  if (!p.ok) {
-    return '<div class="plate noparse"><div class="pin">'
-      + '<span class="screw l"></span><span class="screw r"></span>'
-      + '<div class="ptop">' + plateNum(s.address) + '</div>'
-      + '<div class="pmain"><span class="pno">地址待確認</span></div>'
-      + '</div></div>';
-  }
-  const no = (p.sub ? '之 ' + p.sub + ' ' : '') + '號';
-  const fl = p.floor ? (p.floor + ' 樓' + (p.floorSub ? '之 ' + p.floorSub : '')) : '';
-  return '<div class="plate"><div class="pin">'
-    + '<span class="screw l"></span><span class="screw r"></span>'
-    + '<div class="ptop">' + plateNum(p.groupLabel || '') + '</div>'
-    + '<div class="pmain">'
-      + '<span class="pnum">' + p.no + '</span>'
-      + '<span class="pside">'
-        + '<span class="pno">' + plateNum(no) + '</span>'
-        + (fl ? '<span class="pfl">' + plateNum(fl) + '</span>' : '')
-      + '</span>'
-    + '</div></div></div>';
-}
-
-/* 字太長就縮小，不截斷也不換行 */
-function fitOneLine(el, max, min) {
-  if (!el) return;
-  let size = max, guard = 0;
-  el.style.fontSize = size + 'px';
-  while (el.scrollWidth > el.clientWidth + 1 && size > min && guard++ < 60) {
-    size -= 1;
-    el.style.fontSize = size + 'px';
-  }
-}
-
-function fitPlate(root) {
-  root = root || $('nextCard');
-  if (!root) return;
-  // 畫面還沒顯示（或字型還沒載完）時量出來的寬度是 0，量了也沒意義，
-  // 交給 refitPlate 在可見之後再跑一次。
-  const probe = root.querySelector('.ptop');
-  if (!probe || !probe.clientWidth) return;
-  const fold = root.classList.contains('fold-in');
-  fitOneLine(root.querySelector('.ptop'), fold ? 18 : 27, fold ? 11 : 14);
-  const main = root.querySelector('.pmain'), num = root.querySelector('.pnum');
-  if (!main || !num) return;
-  // 整列（號碼＋號＋樓）要一起塞得下，縮的是最大的那個號碼
-  let size = fold ? 30 : 100, guard = 0;
-  num.style.fontSize = '';           // 由 .pmain 的基準字級帶動，維持主從比例
-  main.style.fontSize = size + 'px';
-  while (main.scrollWidth > main.clientWidth + 1 && size > (fold ? 16 : 40) && guard++ < 90) {
-    size -= 2;
-    main.style.fontSize = size + 'px';
-  }
-}
-
-/* 切到送件頁、字型載入完成、轉向之後都要重算一次門牌字級 */
-function refitPlate() {
-  const el = $('nextCard');
-  if (!el || !el.classList.contains('nx')) return;
-  requestAnimationFrame(() => fitPlate(el));
-}
-if (document.fonts && document.fonts.ready) document.fonts.ready.then(refitPlate);
-window.addEventListener('resize', refitPlate);
-window.addEventListener('orientationchange', refitPlate);
-
 /* ---------------------------------------------------------
  * 地圖（Google Maps JavaScript API）
  *
@@ -924,6 +900,9 @@ let PlateOverlay = null;
 let MAPFAIL = false;
 let MAPDIRTY = false;   // 送件頁沒顯示時先記著，切過來再畫
 let MAPBOUNDS = null;
+let PINS = null;         // 站點號碼那一層
+let MAPALL = false;     // 看全程，還是只框接下來這幾站
+const MAP_NEAR = 10;
 
 /* 地圖只建立一次。換站、切分頁都只是更新上面的東西，
    重新 new 一次 Map 會多算一次 Dynamic Maps 的費用。 */
@@ -951,10 +930,11 @@ async function createMap_() {
     styles: MAP_STYLE
   });
   definePlateOverlay();
+  definePinLayer();
   return MAP;
 }
 
-/* 用 OverlayView 畫 HTML 標記，才能跟下方的大門牌是同一套視覺 */
+/* 用 OverlayView 畫 HTML 標記，才能跟下方的清單是同一套視覺 */
 function definePlateOverlay() {
   if (PlateOverlay) return;
   PlateOverlay = class extends google.maps.OverlayView {
@@ -976,7 +956,119 @@ function definePlateOverlay() {
   };
 }
 
+/* 站點號碼。擠在一起放不下時，前面的號碼優先，後面的先變成小點，
+   放大地圖就會再出現。同一棟樓的幾站位置一樣，合成一塊寫「2–4」。 */
+let PinLayer = null;
+function definePinLayer() {
+  if (PinLayer) return;
+  PinLayer = class extends google.maps.OverlayView {
+    constructor(pins) { super(); this.pins = pins; }
+    onAdd() {
+      const pane = this.getPanes().floatPane;
+      this.pins.forEach(p => {
+        p.div = document.createElement('div');
+        pane.appendChild(p.div);
+      });
+    }
+    draw() {
+      const pr = this.getProjection();
+      if (!pr) return;
+      const used = [];
+      const hit = p => FOCUS && p.nos.includes(FOCUS);
+      this.pins.slice().sort((a, b) => hit(b) - hit(a) || (a.nos[0] || 9e9) - (b.nos[0] || 9e9)).forEach(p => {
+        const pt = p.div && pr.fromLatLngToDivPixel(new google.maps.LatLng(p.lat, p.lng));
+        if (!pt) return;
+        const now = p.nos[0] === 1, label = p.nos.length ? pinLabel(p.nos) : '';
+        const w = Math.max(now ? 46 : 32, (now ? 24 : 20) + label.length * (now ? 12 : 9)), h = now ? 40 : 32;
+        const box = { x: pt.x - w / 2, y: pt.y - h / 2, w: w, h: h };
+        const show = label && (now || hit(p)
+          || !used.some(b => b.x < box.x + box.w && box.x < b.x + b.w && b.y < box.y + box.h && box.y < b.y + b.h));
+        if (show) used.push(box);
+        p.div.className = 'mk ' + (show ? 'mk-plate ' + (now ? 'now z3' : hit(p) ? 'hit z3' : 'z2')
+                                        : 'mk-sm ' + (label ? 'z1' : 'done z0'));
+        p.div.textContent = show ? label : '';
+        p.div.style.left = pt.x + 'px';
+        p.div.style.top = pt.y + 'px';
+      });
+    }
+    onRemove() { this.pins.forEach(p => { if (p.div) p.div.remove(); p.div = null; }); }
+  };
+}
+
+/** 2,3,4 → 2–4；不連號就列出來，太多只寫第一個 */
+function pinLabel(nos) {
+  const a = nos[0], b = nos[nos.length - 1];
+  if (nos.length === 1) return String(a);
+  if (b - a === nos.length - 1) return a + '–' + b;
+  return nos.length === 2 ? a + ', ' + b : a + '…';
+}
+
+/** 同一個位置的站合成一個標記；已經送完的只留灰點 */
+function pinsOf(doors) {
+  const m = new Map();
+  const at = s => s.lat.toFixed(5) + ',' + s.lng.toFixed(5);
+  doors.forEach(x => {
+    const k = at(x.s);
+    if (m.has(k)) m.get(k).nos.push(x.n);
+    else m.set(k, { lat: x.s.lat, lng: x.s.lng, nos: [x.n] });
+  });
+  PLAN.ordered.forEach(s => {
+    if (s.done && !m.has(at(s))) m.set(at(s), { lat: s.lat, lng: s.lng, nos: [] });
+  });
+  return [...m.values()];
+}
+
+/**
+ * 把道路分成「走過的」和「接下來的」，順便算還剩幾公里（含最後回起點）。
+ * 走到哪以最前面連續送完的那一站為準，照順序沿著路線往前找，
+ * 來回經過同一條路時才不會切錯地方。
+ */
+function splitRoads() {
+  const rd = PLAN.roads;
+  const legs = rd.legs.concat([rd.back]).map(l => ({ km: l.km, path: (l.path || []).map(p =>
+    ({ lat: p[0] !== undefined ? p[0] : p.lat, lng: p[1] !== undefined ? p[1] : p.lng })) }));
+  let i = PLAN.ordered.findIndex(s => !s.done);
+  if (i < 0) return { gone: legs.map(l => l.path), next: [], km: 0 };
+  if (i === 0) return { gone: [], next: legs.map(l => l.path), km: rd.km };
+
+  const li = Math.floor((i - 1) / 10), leg = legs[li];
+  let at = { j: 0, t: 0 };
+  for (let k = li * 10; k < i; k++) at = alongPath(leg.path, PLAN.ordered[k], at);
+  const a = leg.path[at.j], b = leg.path[at.j + 1];
+  const gone = leg.path.slice(0, at.j + 1), next = leg.path.slice(at.j + 1);
+  if (a && b) {
+    const c = { lat: a.lat + (b.lat - a.lat) * at.t, lng: a.lng + (b.lng - a.lng) * at.t };
+    gone.push(c); next.unshift(c);
+  }
+  const len = p => p.reduce((sum, q, k) => k ? sum + haversine(p[k - 1], q) : 0, 0);
+  const whole = len(leg.path);
+  return {
+    gone: legs.slice(0, li).map(l => l.path).concat([gone]),
+    next: [next].concat(legs.slice(li + 1).map(l => l.path)),
+    km: legs.slice(li + 1).reduce((s, l) => s + l.km, 0) + (whole ? leg.km * len(next) / whole : 0)
+  };
+}
+
+/** 從 from 往後，路線上第一個貼近這一站的位置（跟最近的差 15 公尺以內就算） */
+function alongPath(path, s, from) {
+  const kx = 111320 * Math.cos(s.lat * Math.PI / 180), ky = 110540;
+  const c = [];
+  let min = Infinity;
+  for (let j = from.j; j < path.length - 1; j++) {
+    const ax = (path[j].lng - s.lng) * kx, ay = (path[j].lat - s.lat) * ky;
+    const dx = (path[j + 1].lng - path[j].lng) * kx, dy = (path[j + 1].lat - path[j].lat) * ky;
+    const q = dx * dx + dy * dy;
+    let t = q ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / q)) : 0;
+    if (j === from.j) t = Math.max(t, from.t);
+    const d = Math.hypot(ax + dx * t, ay + dy * t);
+    c.push({ j: j, t: t, d: d });
+    if (d < min) min = d;
+  }
+  return c.find(x => x.d <= min + 15) || from;
+}
+
 function clearMapObjects() {
+  PINS = null;
   MAPOBJ.forEach(o => { try { o.setMap(null); } catch (e) {} });
   MAPOBJ = [];
 }
@@ -992,7 +1084,7 @@ function mapOffline(msg) {
 function fitMap() {
   if (!MAP || !MAPBOUNDS) return;
   // 下方留多一點，才不會壓到 Google 的標誌與版權文字
-  requestAnimationFrame(() => MAP.fitBounds(MAPBOUNDS, { top: 30, right: 26, bottom: 46, left: 26 }));
+  requestAnimationFrame(() => MAP.fitBounds(MAPBOUNDS, { top: 40, right: 34, bottom: 44, left: 34 }));
 }
 
 async function drawMap() {
@@ -1012,55 +1104,53 @@ async function drawMap() {
   clearMapObjects();
   if (!PLAN) return;                 // 等地圖載入的時候，清單可能已經被清空
 
-  const B = new google.maps.LatLngBounds();
   const o = { lat: PLAN.origin.lat, lng: PLAN.origin.lng };
-  const pts = [o];
-  B.extend(o);
-
-  PLAN.ordered.forEach(s => { pts.push({ lat: s.lat, lng: s.lng }); B.extend({ lat: s.lat, lng: s.lng }); });
-  pts.push(o);
+  const doors = doorsLeft();
+  const GREY = '#A9B0B8', BLUE = '#123E9C';
 
   if (PLAN.roads) {
-    PLAN.roads.legs.concat([PLAN.roads.back]).forEach((leg, i) => {
-      if (!leg.path || !leg.path.length) return;
-      const path = leg.path.map(p => ({ lat: p[0] !== undefined ? p[0] : p.lat,
-                                        lng: p[1] !== undefined ? p[1] : p.lng }));
-      MAPOBJ.push(new google.maps.Polyline({
-        path: path, map: map, strokeColor: '#123E9C',
-        strokeWeight: 6, strokeOpacity: i % 2 ? 0.55 : 0.95, zIndex: 2
-      }));
-    });
+    const sp = splitRoads();
+    const line = (path, color, z) => path.length > 1 && MAPOBJ.push(new google.maps.Polyline({
+      path: path, map: map, strokeColor: color, strokeWeight: 6, strokeOpacity: 1, zIndex: z }));
+    sp.gone.forEach(p => line(p, GREY, 1));
+    sp.next.forEach(p => line(p, BLUE, 2));
   } else {
     // 畫不出實際道路時，用虛線直線表示順序，不要假裝那是真的路
-    MAPOBJ.push(new google.maps.Polyline({
-      path: pts, map: map, strokeColor: '#123E9C', strokeOpacity: 0,
-      zIndex: 1,
+    const line = (path, color, z) => path.length > 1 && MAPOBJ.push(new google.maps.Polyline({
+      path: path, map: map, strokeColor: color, strokeOpacity: 0, zIndex: z,
       icons: [{ icon: { path: google.maps.SymbolPath.CIRCLE, scale: 2.4,
-                        fillColor: '#123E9C', fillOpacity: 0.5, strokeOpacity: 0 },
+                        fillColor: color, fillOpacity: 0.6, strokeOpacity: 0 },
                 offset: '0', repeat: '9px' }]
     }));
+    const pts = [o].concat(PLAN.ordered.map(s => ({ lat: s.lat, lng: s.lng })), [o]);
+    const i = PLAN.ordered.findIndex(s => !s.done), at = i < 0 ? pts.length - 1 : i;
+    line(pts.slice(0, at + 1), GREY, 1);
+    line(pts.slice(at), BLUE, 2);
   }
 
-  // 起點
   MAPOBJ.push(mk(o, '<div class="mk-dep">起</div>', 'z1'));
+  PINS = new PinLayer(pinsOf(doors));
+  PINS.setMap(map);
+  MAPOBJ.push(PINS);
 
-  // 接下來三站用門牌標出來，其餘只留小點，畫面才不會被一百個號碼塞滿
-  const upcoming = PLAN.ordered.filter((x, i, a) => !x.done
-    && a.findIndex(y => !y.done && doorKey(y) === doorKey(x)) === i).slice(0, 3);
-  PLAN.ordered.forEach((s, i) => {
-    const pos = { lat: s.lat, lng: s.lng };
-    const rank = upcoming.indexOf(s);
-    if (rank >= 0) {
-      const label = (s.parsed && s.parsed.ok) ? String(s.parsed.no) : String(i + 1);
-      MAPOBJ.push(mk(pos, '<div class="mk-plate' + (rank === 0 ? ' now' : '') + '">'
-        + esc(label) + '</div>', rank === 0 ? 'z3' : 'z2'));
-    } else {
-      MAPOBJ.push(mk(pos, '<div class="mk-sm' + (s.done ? ' done' : '') + '"></div>', 'z0'));
-    }
+  const B = new google.maps.LatLngBounds();
+  frameOf(doors, o).forEach(p => {
+    // 四周各多留約 60 公尺，只剩一站時才不會放大到看不出在哪
+    B.extend({ lat: p.lat - 0.00055, lng: p.lng - 0.0006 });
+    B.extend({ lat: p.lat + 0.00055, lng: p.lng + 0.0006 });
   });
-
   MAPBOUNDS = B;
   fitMap();
+}
+
+/** 地圖要框住哪些點：平常是接下來 10 站，看全程或送完時是全部 */
+function frameOf(doors, o) {
+  if (MAPALL || !doors.length) return PLAN.ordered.concat([o]);
+  const a = doors.slice(0, MAP_NEAR).map(x => x.s);
+  // 人現在大概的位置：剛送完的那一站，還沒開始就是起點。太遠就不框，免得號碼擠成一團
+  const i = PLAN.ordered.findIndex(s => !s.done), here = i > 0 ? PLAN.ordered[i - 1] : o;
+  const span = Math.max(0.3, ...a.map(s => haversine(a[0], s)));
+  return haversine(here, a[0]) <= span ? a.concat([here]) : a;
 }
 
 function mk(pos, html, cls) {
