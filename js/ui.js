@@ -310,7 +310,8 @@ function rowHtml(s, seq) {
     + '<div class="body">'
       + '<div class="addr">' + esc(s.address) + '</div>'
       + '<div class="meta">' + bits.join(sep) + '</div>'
-      + (s.geoError ? '<div class="oob">定位失敗（' + esc(s.geoError) + '），改一下地址再試</div>' : '')
+      + (s.geoError ? '<div class="oob">定位失敗（' + esc(s.geoError) + '）'
+          + (/金鑰/.test(s.geoError) ? '，設定好金鑰後按「改地址」、直接按確定' : '，改一下地址再試') + '</div>' : '')
       + (s.outOfBounds ? '<div class="oob">超出責任範圍</div>' : '')
     + '</div>'
     + '<div class="acts"><button class="tick" data-a="tick" aria-label="'

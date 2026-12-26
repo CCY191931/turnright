@@ -68,6 +68,7 @@ input,textarea,select,button{font:inherit;font-variant-numeric:tabular-nums;colo
 
 /* ---------- 拍照頁 ---------- */
 .shootwrap{padding:34px var(--gut) 0;text-align:center;}
+.recent{margin:0 calc(-1 * var(--gut));text-align:left;}   /* 列表自己有左右留白，不要再縮一次 */
 .counter{margin-bottom:34px;}
 .counter .big{
   font-size:68px; line-height:1; font-weight:200;
@@ -124,6 +125,7 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:var(--ink);}
 select{appearance:none;background-image:none;padding-right:13px;}
 .two{display:flex;gap:12px;}
 .two>div{flex:1;min-width:0;}
+.two+.two{margin-top:14px;}
 .chk{display:flex;align-items:center;gap:9px;margin-top:14px;font-size:15px;}
 .chk input{width:auto;}
 
