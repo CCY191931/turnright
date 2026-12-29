@@ -51,9 +51,13 @@ const OCR_PROMPT = [
   '4. 門牌用阿拉伯數字，段用國字（例如 測試路二段100號）。',
   '5. 照片看不清楚或沒有地址時，address 填空字串。',
   '6. note 填你不確定的地方（例如某個字模糊、有兩組地址），沒有就填空字串。',
-  '7. 只輸出 JSON，不要任何其他文字或程式碼框。',
+  '7. from、to 填標籤上註明的「希望送達／指定配達時間」，用 24 小時制 HH:MM。',
+  '   「17:30 後送」填 from=17:30；「13 時前」填 to=13:00；「14-18 時」填 from=14:00、to=18:00。',
+  '   沒有註明、寫不指定、或只有日期時，兩個都填空字串。',
+  '   寄件時間、列印時間、收件時間、營業時間都不是送達時間，不要填。',
+  '8. 只輸出 JSON，不要任何其他文字或程式碼框。',
   '',
-  '輸出格式：{"address":"","name":"","phone":"","note":""}'
+  '輸出格式：{"address":"","name":"","phone":"","from":"","to":"","note":""}'
 ].join('\n');
 
 async function ocrAddress(base64) {
@@ -102,6 +106,7 @@ async function ocrAddress(base64) {
     address: String(out.address || '').trim(),
     name: String(out.name || '').trim(),
     phone: String(out.phone || '').trim(),
+    win: makeWin(out.from, out.to),
     note: String(out.note || '').trim()
   };
 }
@@ -347,7 +352,7 @@ async function routeSegment(origin, mids, destination) {
     origin: ll(origin),
     destination: ll(destination),
     travelMode: JS_MODE[st.mode] || 'DRIVING',
-    fields: ['path', 'distanceMeters', 'durationMillis'],
+    fields: ['path', 'distanceMeters', 'durationMillis', 'legs'],
     language: 'zh-TW',
     region: 'TW'
   };
@@ -359,11 +364,58 @@ async function routeSegment(origin, mids, destination) {
   const r = (res && res.routes || [])[0];
   if (!r) throw new Error('這一段算不出路線');
 
+  // legs 是站和站之間各自的時間與道路，算每一站幾點到要用。數量對不上就不用它
+  const legs = r.legs && r.legs.length === (mids ? mids.length : 0) + 1
+    ? r.legs.map(l => ({ km: (l.distanceMeters || 0) / 1000,
+                         min: (l.durationMillis != null ? l.durationMillis : l.staticDurationMillis || 0) / 60000,
+                         path: toPts_(l.path) }))
+    : null;
   return {
     path: toLatLngs_(r.path),
     km: (r.distanceMeters || 0) / 1000,
-    min: (r.durationMillis || 0) / 60000
+    min: (r.durationMillis || 0) / 60000,
+    legs: legs
   };
+}
+
+/* 多問幾種走法：Google 規定不能有中途點，所以一次只問一段，只用在下一站和經過「不能走」的那幾段。
+   算 Compute Routes 的一次查詢，另外設每日上限。 */
+const ALT_DAILY_CAP = 200;
+async function routeChoices(origin, destination) {
+  if ((Store.usage().altN || 0) >= ALT_DAILY_CAP) throw new Error(QUOTA_MSG);
+  const st = Store.settings();
+  const maps = await loadMaps();
+  const { Route } = await maps.importLibrary('routes');
+  if (!Route || !Route.computeRoutes) throw new Error('這個專案還沒啟用 Routes API');
+  const req = {
+    origin: { lat: origin.lat, lng: origin.lng },
+    destination: { lat: destination.lat, lng: destination.lng },
+    travelMode: JS_MODE[st.mode] || 'DRIVING',
+    computeAlternativeRoutes: true,
+    fields: ['path', 'distanceMeters', 'durationMillis', 'description'],
+    language: 'zh-TW', region: 'TW'
+  };
+  const mod = routeModifiers_(st);
+  if (mod) req.routeModifiers = mod;
+  Store.addAltUse();
+  const res = await withTimeout(Route.computeRoutes(req), MATRIX_TIMEOUT_MS);
+  return (res && res.routes || []).map(r => ({
+    path: toPts_(r.path), km: (r.distanceMeters || 0) / 1000,
+    min: (r.durationMillis || 0) / 60000, name: String(r.description || '').trim()
+  })).filter(r => r.path.length > 1);
+}
+
+function toPts_(path) { return toLatLngs_(path).map(p => ({ lat: p[0], lng: p[1] })); }
+
+/** 紅綠燈位置，跟 App 一起放在網站上。沒有這個檔案就當作沒有這項功能 */
+async function loadSignals() {
+  try {
+    const r = await fetch('data/signals.json');
+    if (!r.ok) return null;
+    const j = await r.json();
+    if (typeof document !== 'undefined' && document.getElementById('sigDate')) document.getElementById('sigDate').textContent = j.date ? '（' + j.date + ' 的版本）' : '';
+    return Array.isArray(j.points) && j.points.length ? j.points : null;
+  } catch (e) { return null; }
 }
 
 /** path 可能是 LatLngAltitude 物件或帶 lat()/lng() 方法，兩種都接 */
@@ -385,9 +437,9 @@ function toLatLngs_(path) {
 /* 6 位小數約 0.1 公尺，夠精確了；浮點數原樣帶出來會有一長串沒意義的尾數 */
 function ll6(p) { return p.lat.toFixed(6) + ',' + p.lng.toFixed(6); }
 
-function navToUrl(stop, mode) {
+function navToUrl(stop, mode, via) {
   return 'https://www.google.com/maps/dir/?api=1&travelmode=' + (URL_MODE[mode] || 'driving')
-       + '&destination=' + ll6(stop);
+       + '&destination=' + ll6(stop) + (via ? '&waypoints=' + ll6(via) : '');
 }
 
 function navUrl(origin, stops, mode) {

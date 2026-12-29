@@ -2,7 +2,7 @@
  * core.js — 設定儲存、台灣地址解析、排序演算法
  * ======================================================= */
 
-const APP_VERSION = '1.9.0';
+const APP_VERSION = '2.0.0';
 
 /* 條款上限：lat/lng 暫存不得超過 30 個連續日曆天 */
 const GEO_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -19,7 +19,8 @@ const DEFAULTS = {
   mode: 'TWO_WHEELER',
   avoidHw: true,
   strategy: 'hybrid',
-  side: 'asc'
+  side: 'asc',
+  stay: 3                // 每站停幾分鐘，算到達時間用
 };
 
 /* 設定的備份，放在瀏覽器的另一個儲存空間（IndexedDB），一樣只在這支手機裡。
@@ -146,10 +147,23 @@ const Store = {
   },
   savePlan(p) {
     localStorage.setItem('pr_plan', JSON.stringify({
-      date: today(), ids: p.ids, manual: !!p.manual, basis: p.basis || 'line', late: p.late || 0
+      date: today(), ids: p.ids, manual: !!p.manual, basis: p.basis || 'line', late: p.late || 0,
+      depart: p.depart, from: p.from || null, ack: p.ack || []
     }));
   },
   clearPlan() { localStorage.removeItem('pr_plan'); },
+
+  /** 今天填的出發時間（第幾分鐘），隔天自動清掉 */
+  depart() { this.stops(); return this._d.depart == null ? null : this._d.depart; },
+  setDepart(m) { this.stops(); this._d.depart = m; this.saveStops(); },
+
+  /** 他標的「這條不能走」。只有今天的，過了今天就丟掉 */
+  blocks() {
+    let a = null;
+    try { a = JSON.parse(localStorage.getItem('pr_block') || '[]'); } catch (e) {}
+    return Array.isArray(a) ? a.filter(b => b && isFinite(b.lat) && isFinite(b.lng) && (!b.day || b.day === today())) : [];
+  },
+  saveBlocks(a) { localStorage.setItem('pr_block', JSON.stringify(a)); },
 
   /** 行車距離的查詢筆數。只是計數，用來擋住程式出錯時一直查。 */
   usage() {
@@ -157,12 +171,19 @@ const Store = {
     try { u = JSON.parse(localStorage.getItem('pr_use') || 'null'); } catch (e) {}
     const d = today(), m = d.slice(0, 7);
     if (!u || u.month !== m) u = { month: m, monthN: 0, date: d, dayN: 0 };
-    if (u.date !== d) { u.date = d; u.dayN = 0; }
+    if (u.date !== d) { u.date = d; u.dayN = 0; u.altN = 0; }
     return u;
   },
   addUsage(n) {
     const u = this.usage();
     u.dayN += n; u.monthN += n;
+    localStorage.setItem('pr_use', JSON.stringify(u));
+  },
+
+  /** 多問幾種走法用掉的次數，跟上面分開算 */
+  addAltUse() {
+    const u = this.usage();
+    u.altN = (u.altN || 0) + 1;
     localStorage.setItem('pr_use', JSON.stringify(u));
   },
 
@@ -517,11 +538,12 @@ function walkOptions(g, side, dist) {
 }
 
 /**
- * 排路的先後與進出方向，從起點出發、最後回到起點。
+ * 排路的先後與進出方向，從 start 出發、最後回到 end（沒給就是回到 start）。
  * dist(a, b) 是「從 a 騎到 b」的成本，a→b 和 b→a 可以不同。
  * 回傳 { cost, walk }，walk 是依先後排好的走法。
  */
-function orderRoads(start, groups, side, dist) {
+function orderRoads(start, groups, side, dist, end) {
+  end = end || start;
   const n = groups.length;
   const opts = [], of = [], mate = [];
   groups.forEach((g, i) => {
@@ -529,7 +551,7 @@ function orderRoads(start, groups, side, dist) {
     of[i].forEach((o, x) => { mate[o] = of[i][of[i].length - 1 - x]; });   // 單行道的 mate 是自己
   });
   const S = opts.map(o => dist(start, o.a));
-  const E = opts.map(o => dist(o.b, start));
+  const E = opts.map(o => dist(o.b, end));
   const I = opts.map(o => o.inner);
   const W = opts.map(p => opts.map(q => (p.g === q.g ? 0 : dist(p.b, q.a))));
 
@@ -680,8 +702,8 @@ function toPlan(r, basis) {
 }
 
 /** 沒有行車距離可用時：同樣的排法，改用直線距離，也不判斷單行道 */
-function planStraight(start, stops, side) {
-  return toPlan(orderRoads(start, groupByRoad(stops), side || 'asc', straightM), 'line');
+function planStraight(start, stops, side, end) {
+  return toPlan(orderRoads(start, groupByRoad(stops), side || 'asc', straightM, end), 'line');
 }
 
 /**
@@ -689,8 +711,9 @@ function planStraight(start, stops, side) {
  * 回傳 rows[i][j] = { m: 公尺, s: 秒 }，走不到的是 null。
  * limit 是今天還能查幾筆；不夠用就丟錯，由呼叫端退回直線距離。
  */
-async function planDriving(start, stops, side, measure, limit) {
+async function planDriving(start, stops, side, measure, limit, end) {
   side = side || 'asc';
+  end = end || start;
   const groups = groupByRoad(stops);
   const known = new Map();          // 只活在這次排序裡，排完就丟，不寫進手機
   // 用座標當代號（約 1 公尺）：同一個門牌的好幾件只問一次
@@ -705,7 +728,7 @@ async function planDriving(start, stops, side, measure, limit) {
     origins.forEach((a, i) => dests.forEach((b, j) => {
       const c = rows[i][j];
       // 走不到的給一個很大的成本，不是無限大，免得只剩這條路時排不出來
-      known.set(pair(a, b), c ? { m: c.m, cost: c.m + c.s * M_PER_SEC }
+      known.set(pair(a, b), c ? { m: c.m, s: c.s, cost: c.m + c.s * M_PER_SEC }
                               : { m: Infinity, cost: straightM(a, b) * 5 + 5000 });
     }));
   };
@@ -732,7 +755,7 @@ async function planDriving(start, stops, side, measure, limit) {
     .sort((x, y) => gap(i, x) - gap(i, y)));
   const batches = k => groups.map((g, i) => ({
     from: en[i].outs,
-    to: [start].concat(...near[i].slice(0, k).map(j => en[j].ins))
+    to: [end].concat(...near[i].slice(0, k).map(j => en[j].ins))
   })).concat([{ from: [start], to: [].concat(...en.map(e => e.ins)) }]);
   let jobs = null;
   for (let k = 6; k >= 3 && !jobs; k--) {
@@ -753,7 +776,7 @@ async function planDriving(start, stops, side, measure, limit) {
   const measured = (a, b) => same(a, b) || known.has(pair(a, b));
 
   // 三、排；如果排出來的接法有沒量過的，補量那幾段再排一次
-  let r = orderRoads(start, groups, side, dist);
+  let r = orderRoads(start, groups, side, dist, end);
   for (let round = 0; round < 3; round++) {
     const miss = [];
     for (let i = 0; i < r.walk.length - 1; i++) {
@@ -762,9 +785,15 @@ async function planDriving(start, stops, side, measure, limit) {
     }
     if (!miss.length || miss.length > left) break;
     await pool(miss, 6, x => ask([x[0]], [x[1]]));
-    r = orderRoads(start, groups, side, dist);
+    r = orderRoads(start, groups, side, dist, end);
   }
-  return toPlan(r, 'road');
+  const plan = toPlan(r, 'road');
+  // 給 fitWindows 用：量過的用行車距離，沒量過的粗估。一樣只活在這次排序裡
+  plan.leg = (a, b) => {
+    const v = !same(a, b) && known.get(pair(a, b));
+    return v && isFinite(v.m) ? { m: v.m, s: v.s } : guessLeg(a, b);
+  };
+  return plan;
 }
 
 const QUOTA_MSG = '今天的查詢次數用完了';

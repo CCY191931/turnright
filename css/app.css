@@ -427,3 +427,111 @@ button.danger.ghost{border-color:var(--rule-strong);color:var(--blue-ink);}
 #segments{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;}
 #segments .ghint{display:flex;align-items:center;gap:13px;}
 #segments .ghint button{flex:none;font-weight:700;color:var(--ink);}
+
+/* =========================================================
+ * v2.0.0：送達時間、到達時間、紅綠燈
+ * 橘色只用在有時間限制的地方
+ * ======================================================= */
+:root{--amber:#A34A00;--amber-wash:#FFF1DF;}
+[hidden]{display:none !important;}
+.wtag{flex:none;display:inline-block;background:var(--amber-wash);color:var(--amber);border-radius:6px;
+  padding:2px 8px;font-size:14px;font-weight:700;line-height:1.45;white-space:nowrap;}
+.tags{display:flex;gap:6px;margin-top:5px;}
+.fl.wl{font-size:15px;font-weight:700;color:var(--ink);}
+.winbox{margin-top:14px;}
+.seg4{display:flex;border:1px solid var(--rule-strong);border-radius:8px;background:var(--paper);overflow:hidden;}
+.seg4 button{flex:1;min-width:0;height:44px;padding:0;border:none;background:none;font-size:16px;font-weight:700;color:var(--ink2);cursor:pointer;white-space:nowrap;}
+.seg4 button+button{border-left:1px solid var(--rule);}
+.seg4 button.on{background:var(--blue);color:#fff;}
+.wt{display:flex;align-items:center;gap:10px;min-height:54px;margin-top:9px;padding:0 14px;background:var(--paper);
+  border:1px solid var(--rule-strong);border-radius:8px;}
+.tm{position:relative;display:inline-flex;align-items:center;font-family:var(--num);font-weight:700;font-size:31px;line-height:1.2;}
+.tm b.none{color:var(--mute);}
+.tm input[type=time]{position:absolute;inset:-8px;width:calc(100% + 16px);height:calc(100% + 16px);margin:0;padding:0;border:none;opacity:0;font-size:17px;cursor:pointer;}
+.tm:focus-within{outline:2px solid var(--blue);outline-offset:4px;border-radius:4px;}
+.wm:empty,.we:empty,.wn:empty{display:none;}
+.wn{margin-left:auto;font-size:13px;color:var(--ink2);}
+.winbox+.two{margin-top:14px;}
+
+/* 出發時間 */
+.dep{display:flex;gap:10px;margin:8px 0 4px;}
+.dep button{flex:none;width:60px;height:74px;border:1px solid var(--rule-strong);border-radius:10px;background:var(--paper);
+  font-size:32px;font-weight:500;line-height:1;color:var(--ink);cursor:pointer;padding:0;}
+.dep .tm{flex:1;min-width:0;height:74px;justify-content:center;border:1.5px solid var(--ink);border-radius:10px;font-size:52px;}
+.dep .tm:focus-within{outline-offset:2px;border-radius:10px;}
+.dwh{font-size:15px;font-weight:700;margin-top:20px;padding-bottom:7px;border-bottom:1px solid var(--ink);}
+.dw{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--rule);font-weight:700;}
+.dw small{display:block;font-size:15px;font-weight:500;color:var(--ink2);}
+.dw em,#depWins em{font-family:var(--num);font-style:normal;font-size:1.06em;}
+#depStay{margin:14px 0 12px;font-size:14px;color:var(--ink2);}
+#planPad .wide{padding:16px;font-size:18px;}
+#planPad{overflow-y:auto;-webkit-overflow-scrolling:touch;flex:0 1 auto;}
+
+/* 站點清單的到達時間 */
+.st .wtag{font-size:13px;}
+.st.now{padding-top:5px;padding-bottom:5px;}
+.st.now .wtag{background:#fff;}
+.st .sc b{font-size:19px;color:var(--ink2);}
+.st.now .sc b{font-size:22px;}
+.st.now .sc{font-size:14px;}
+.se{flex:none;min-width:58px;margin-left:10px;text-align:right;font-family:var(--num);font-weight:700;font-size:25px;color:var(--ink);}
+.se.est{color:var(--mute);}
+.st.now .se{font-size:32px;min-width:72px;color:#fff;}
+.st.tight:not(.now) .sn{color:var(--amber);border-color:var(--amber);}
+.sa small{margin-left:10px;font-size:16px;}
+.st.now .sa small{font-size:18px;margin-left:11px;}
+/* 放不下時，時間標籤換到下一行，門牌號碼一定要看得到 */
+.sa:not(.raw){display:flex;flex-wrap:wrap;align-items:center;gap:0 8px;padding:3px 0;}
+.sa>span:first-child:not(.wtag){white-space:nowrap;}
+.sa>span>b{font-family:var(--num);font-size:27px;margin-right:4px;}
+.st.now .sa>span>b{font-size:35px;}
+.st .sa .wtag{margin:2px 0;}
+#timeBar{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:42px;padding:6px var(--gut);
+  border:none;background:var(--amber-wash);color:var(--amber);font-size:16px;font-weight:700;text-align:left;cursor:pointer;}
+#timeBar u{flex:none;font-size:15px;text-underline-offset:4px;}
+#segSheet:not(.closed) ~ #timeBar{display:none;}
+
+/* 面板 */
+#sheetBg{position:fixed;inset:0;z-index:60;background:rgba(20,23,31,.36);display:flex;align-items:flex-end;}
+#sheet{width:100%;max-height:88%;overflow-y:auto;background:var(--paper);border-radius:20px 20px 0 0;
+  padding:9px var(--gut) calc(var(--safeb) + 20px);}
+.grab{display:block;width:40px;height:4px;border-radius:2px;background:var(--rule-strong);margin:0 auto 14px;}
+.shd{font-size:21px;font-weight:700;line-height:1.35;overflow-wrap:anywhere;}
+.ssub{font-size:15px;color:var(--ink2);margin-top:3px;}
+.opt{display:flex;align-items:center;gap:12px;margin-top:9px;padding:10px 14px;min-height:64px;border:1px solid var(--rule-strong);border-radius:10px;cursor:pointer;}
+.opt:has(:checked){border:2px solid var(--blue);padding:9px 13px;background:var(--blue-wash);}
+.opt input{flex:none;width:20px;height:20px;margin:0;accent-color:var(--blue);}
+.opt>span{flex:1;min-width:0;}
+.opt b{display:block;font-size:17px;line-height:1.35;}
+.opt small{display:block;font-size:14px;color:var(--ink2);line-height:1.4;}
+.opt .ob{flex:none;text-align:right;}
+.opt .ob b{font-family:var(--num);font-size:23px;line-height:1.15;}
+.opt .ob i{font-family:var(--sans);font-style:normal;font-size:13px;font-weight:500;margin-right:3px;}
+.sbtn{display:flex;gap:10px;margin-top:16px;}
+.sbtn button{height:56px;border-radius:12px;font-size:18px;font-weight:700;cursor:pointer;padding:0 16px;}
+.sbtn .ink{flex:1;border:none;background:var(--ink);color:#fff;}
+.sbtn .obtn2{flex:none;min-width:96px;border:1.5px solid var(--ink);background:var(--paper);color:var(--ink);}
+#sheet .dep{margin-top:14px;}
+.two2{display:flex;gap:10px;margin-top:10px;}
+.two2 button{flex:1;min-height:48px;border:1px solid var(--rule-strong);border-radius:10px;background:var(--paper);font-size:16px;font-weight:700;color:var(--ink2);cursor:pointer;}
+.two2 button.on{border:2px solid var(--blue);background:var(--blue-wash);color:var(--blue);}
+.bkmsg{min-height:22px;margin-top:12px;font-size:15px;}
+
+/* 地圖上的紅綠燈和不能走 */
+#stage{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;}
+.mk-sig{display:flex;flex-direction:column;align-items:center;justify-content:space-evenly;width:10px;height:22px;border-radius:4px;
+  background:#B4BAC2;box-shadow:0 0 0 1.5px #fff;pointer-events:none;}
+.mk-sig b{width:4.5px;height:4.5px;border-radius:50%;background:#fff;}
+.mk-sig.on{background:var(--ink);width:13px;height:29px;}
+.mk-sig.on b{width:6px;height:6px;}
+.mk-sig.on b:nth-child(1){background:#E5484D;} .mk-sig.on b:nth-child(2){background:#F5B700;} .mk-sig.on b:nth-child(3){background:#30A46C;}
+#sigChip{position:absolute;right:58px;top:10px;z-index:5;height:36px;padding:0 12px 0 9px;display:flex;align-items:center;gap:8px;
+  background:var(--paper);border-radius:9px;font-size:14px;font-weight:700;color:var(--ink);pointer-events:none;}
+#sigChip .mk-sig{width:10px;height:22px;box-shadow:none;}
+#sigChip .mk-sig b{width:4.5px;height:4.5px;}
+.mk-no{width:28px;height:28px;border-radius:50%;background:#C62A2F;box-shadow:0 0 0 2.5px #fff;position:relative;}
+.mk-no::after{content:'';position:absolute;left:5px;right:5px;top:11px;height:6px;border-radius:1px;background:#fff;}
+.mk-plate.tight{color:var(--amber);border-color:var(--amber);}
+.ver.src{margin-top:8px;line-height:1.6;}
+body:has(.act.fin .doneBtn) .toast{bottom:calc(var(--tab) + var(--safeb) + 152px);}
+@media (max-width:359px){.st{padding:0 14px;}.st::before{left:32px;}.st::after{left:68px;}.st.now .sa>span>b{font-size:29px;}.sa,.st .sa small,.st.now .sa small{font-size:15px;}.sa{margin-left:10px;}.se,.st.now .se{min-width:0;font-size:24px;}}

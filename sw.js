@@ -1,9 +1,10 @@
 /* 離線快取：只快取 App 本體，地圖與 API 一律走網路 */
 /* 版本號要跟 js/core.js 的 APP_VERSION 一致，release.sh 會自動同步 */
-const CACHE = 'turnright-v1.9.0';
+const CACHE = 'turnright-v2.0.0';
 const SHELL = [
   './', './index.html', './css/app.css',
-  './js/core.js', './js/api.js', './js/ui.js',
+  './js/core.js', './js/time.js', './js/api.js', './js/ui.js',
+  './data/signals.json',
   './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png',
   // 字型要一起快取，規格要求離線也能正常顯示門牌

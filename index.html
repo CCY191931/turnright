@@ -49,6 +49,15 @@
       <img id="cPic" class="cpic" alt="剛才選的照片" hidden>
       <label class="fl">地址</label>
       <textarea id="cAddr" rows="2"></textarea>
+      <div class="winbox" id="cWin">
+        <label class="fl wl">希望送達時間（可不填）</label>
+        <div class="seg4" role="radiogroup" aria-label="希望送達時間">
+          <button type="button" data-w="">不限</button><button type="button" data-w="a">幾點後</button><button type="button" data-w="b">幾點前</button><button type="button" data-w="ab">一段時間</button>
+        </div>
+        <div class="wt" hidden>
+          <span class="tm"><b></b><input type="time" class="wa" aria-label="幾點開始可以收"></span><span class="wm"></span><span class="tm"><b></b><input type="time" class="wb" aria-label="幾點以前要送到"></span><span class="we"></span><small class="wn"></small>
+        </div>
+      </div>
       <div class="two">
         <div><label class="fl">收件人</label><input type="text" id="cName"></div>
         <div><label class="fl">電話</label><input type="text" id="cPhone" inputmode="tel"></div>
@@ -80,11 +89,18 @@
 <!-- ========== 路線 ========== -->
 <section id="v-route" class="view">
   <div class="pad" id="planPad">
+    <label class="fl wl" for="depTime">預計幾點出發</label>
+    <div class="dep" id="depBox">
+      <button type="button" data-d="-5" aria-label="早 5 分鐘">−</button><span class="tm"><b></b><input type="time" id="depTime"></span><button type="button" data-d="5" aria-label="晚 5 分鐘">＋</button>
+    </div>
+    <div id="depWins"></div>
+    <div class="hintline" id="depStay"></div>
     <button class="primary wide" id="planBtn">規劃今日路線</button>
     <div id="planStatus" class="status"></div>
   </div>
   <div id="planNote" class="plannote" role="status"></div>
-  <div id="stage"><div id="map"></div><button type="button" id="mapAll" hidden>看全程</button></div>
+  <div id="stage"><div id="map"></div><button type="button" id="mapAll" hidden>看全程</button><div id="sigChip" hidden></div></div>
+  <button type="button" id="timeBar" hidden></button>
   <div id="segSheet" class="closed"><div id="segments"></div></div>
   <div id="stopList"></div>
   <div id="nextCard"></div>
@@ -137,6 +153,10 @@
     </select>
     <label class="chk"><input type="checkbox" id="sAvoidHw"> 避開高速公路與快速道路</label>
 
+    <div class="sechd mt">每站停留</div>
+    <label class="fl" for="sStay">每一站大約停幾分鐘，算到達時間用</label>
+    <input type="text" id="sStay" inputmode="numeric" maxlength="2">
+
     <div class="sechd mt">排序方式</div>
     <select id="sStrategy">
       <option value="hybrid">混合（路段分組＋門牌號）— 建議</option>
@@ -163,6 +183,7 @@
     <div id="errStatus" class="status"></div>
 
     <div class="ver" id="verLine"></div>
+    <div class="ver src">紅綠燈位置：臺北市交通管制工程處「臺北市號誌位置」<span id="sigDate"></span>，依政府資料開放授權條款第 1 版使用。只有台北市，新設或拆掉的可能還沒更新。</div>
   </div>
 </section>
 
@@ -183,7 +204,10 @@
     設定</button>
 </nav>
 
+<div id="sheetBg" hidden><div id="sheet" role="dialog" aria-modal="true"></div></div>
+
 <script src="js/core.js"></script>
+<script src="js/time.js"></script>
 <script src="js/api.js"></script>
 <script src="js/ui.js"></script>
 </body>

@@ -11,9 +11,10 @@ function load(dir) {
     navigator: { onLine: true }, window: {}
   };
   vm.createContext(ctx);
-  const src = ['core.js', 'api.js'].map(f => fs.readFileSync(path.join(dir, f), 'utf8')).join('\n');
+  const src = ['core.js', 'time.js', 'api.js'].map(f => fs.readFileSync(path.join(dir, f), 'utf8')).join('\n');
   const names = ['Store', 'parseAddr', 'haversine', 'planHybrid', 'planDriving', 'planStraight', 'orderRoads',
-                 'measureMatrix', 'geocode', 'routeSegment'];
+                 'measureMatrix', 'geocode', 'routeSegment', 'routeChoices', 'fitWindows', 'runTimes', 'delayFor', 'makeWin', 'winText',
+                 'doorWin', 'signalsOn', 'hitsBlock', 'pickRoute', 'viaPoint', 'guessLeg', 'dirName', 'toMin', 'hm', 'navToUrl'];
   // 新舊兩版的函式不完全一樣，沒有的就留 null（比較新舊版時會用到）
   vm.runInContext(src + '\n;globalThis.X={' + names.map(n => n + ':typeof ' + n + '==="undefined"?null:' + n).join(',') + '}', ctx);
   ctx.X.mem = mem; ctx.X.ctx = ctx;
